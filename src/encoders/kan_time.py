@@ -65,6 +65,7 @@ class KANTimeEncoder(nn.Module):
         t_vals: (n_points,) numpy array
         y_vals: (n_points, embed_dim) numpy array
         """
-        t_vals = torch.linspace(t_min, t_max, n_points)
+        device = next(self.spline.parameters()).device
+        t_vals = torch.linspace(t_min, t_max, n_points, device=device)
         y_vals = self.spline(t_vals.unsqueeze(1))
-        return t_vals.numpy(), y_vals.detach().numpy()
+        return t_vals.cpu().numpy(), y_vals.detach().cpu().numpy()

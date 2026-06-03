@@ -20,10 +20,10 @@ from src.data.ml1m import get_ml1m_loaders
 from src.encoders.kan_time import KANTimeEncoder
 from src.models.tisasrec_kan import TiSASRec
 
-BATCH = 16
-L = 10       # sequence length
+BATCH = 32
+L = 15       # sequence length
 EMBED = 32
-N_ITEMS = 50
+N_ITEMS = 100
 
 
 # ── Time encoder unit tests ───────────────────────────────────────────────────
@@ -171,28 +171,28 @@ class TestML1MData:
     def test_synthetic_loader_shapes(self):
         train, val, test, n_items = get_ml1m_loaders(
             synthetic=True,
-            synthetic_n_users=200,
-            synthetic_n_items=100,
-            synthetic_seq_len=20,
-            max_seq_len=15,
-            batch_size=32,
+            synthetic_n_users=500,
+            synthetic_n_items=200,
+            synthetic_seq_len=25,
+            max_seq_len=20,
+            batch_size=64,
         )
-        assert n_items == 100
+        assert n_items == 200
         item_seq, delta_t, labels = next(iter(train))
-        assert item_seq.shape == (32, 15)
-        assert delta_t.shape == (32, 15, 15)
+        assert item_seq.shape == (64, 20)
+        assert delta_t.shape == (64, 20, 20)
         assert labels.dtype == torch.long
 
     def test_delta_t_non_negative(self):
         train, _, _, _ = get_ml1m_loaders(
-            synthetic=True, synthetic_n_users=100, batch_size=16
+            synthetic=True, synthetic_n_users=300, batch_size=32
         )
         _, delta_t, _ = next(iter(train))
         assert (delta_t >= 0).all()
 
     def test_item_ids_in_range(self):
         _, _, test, n_items = get_ml1m_loaders(
-            synthetic=True, synthetic_n_users=100, batch_size=16
+            synthetic=True, synthetic_n_users=300, batch_size=32
         )
         item_seq, _, labels = next(iter(test))
         assert (item_seq >= 0).all() and (item_seq <= n_items).all()
@@ -208,19 +208,19 @@ class TestML1MData:
 def test_e2e_train_step():
     train, _, _, n_items = get_ml1m_loaders(
         synthetic=True,
-        synthetic_n_users=200,
-        synthetic_n_items=50,
-        max_seq_len=10,
-        batch_size=16,
+        synthetic_n_users=500,
+        synthetic_n_items=100,
+        max_seq_len=15,
+        batch_size=32,
     )
 
-    enc = KANTimeEncoder(embed_dim=16, grid_size=3, spline_order=2)
+    enc = KANTimeEncoder(embed_dim=32, grid_size=5, spline_order=3)
     model = TiSASRec(
         n_items=n_items,
-        max_seq_len=10,
-        embed_dim=16,
-        n_layers=1,
-        ffn_dim=32,
+        max_seq_len=15,
+        embed_dim=32,
+        n_layers=2,
+        ffn_dim=64,
         attn_dropout=0.0,
         ffn_dropout=0.0,
         time_encoder=enc,

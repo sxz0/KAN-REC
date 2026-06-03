@@ -19,6 +19,8 @@ import sys
 import time
 from pathlib import Path
 
+import json
+
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
@@ -27,6 +29,7 @@ import torch.nn as nn
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.baselines.time_buckets import BucketTimeEncoder
+from src.baselines.time_null import NullTimeEncoder
 from src.baselines.time_sinusoidal import SinusoidalTimeEncoder
 from src.data.ml1m import get_ml1m_loaders
 from src.encoders.kan_time import KANTimeEncoder
@@ -40,7 +43,9 @@ def parse_args() -> argparse.Namespace:
 
     # Data
     p.add_argument("--data-dir", default="data/ml1m")
-    p.add_argument("--max-seq-len", type=int, default=50)
+    p.add_argument("--max-seq-len", type=int, default=20)
+    p.add_argument("--max-train-per-user", type=int, default=10,
+                   help="Sliding windows per user for training (0=all, N=last N only)")
     p.add_argument("--synthetic", action="store_true")
     p.add_argument("--synthetic-n-users", type=int, default=1000)
     p.add_argument("--synthetic-n-items", type=int, default=200)
@@ -48,7 +53,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--num-workers", type=int, default=0)
 
     # Time encoder
-    p.add_argument("--encoder", choices=["kan", "sinusoidal", "bucket"], default="kan")
+    p.add_argument("--encoder", choices=["kan", "sinusoidal", "bucket", "none"], default="kan")
     p.add_argument("--grid-size", type=int, default=5)
     p.add_argument("--spline-order", type=int, default=3)
     p.add_argument("--n-buckets", type=int, default=256)
@@ -61,14 +66,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--ffn-dropout", type=float, default=0.2)
 
     # Training
-    p.add_argument("--epochs", type=int, default=20)
+    p.add_argument("--epochs", type=int, default=50)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--weight-decay", type=float, default=1e-6)
     p.add_argument("--seed", type=int, default=42)
 
     # Eval
     p.add_argument("--k", type=int, nargs="+", default=[5, 10, 20])
-    p.add_argument("--eval-every", type=int, default=5)
+    p.add_argument("--eval-every", type=int, default=10)
     p.add_argument("--latency-batches", type=int, default=50)
 
     # Output
@@ -100,7 +105,7 @@ def ndcg_at_k(scores: torch.Tensor, labels: torch.Tensor, k: int) -> float:
     ranks = hits.float().argmax(dim=1) + 1  # (B,)
     # NDCG = 1/log2(rank+1) if the item is in top-k, else 0
     found = hits.any(dim=1)
-    dcg = torch.where(found, 1.0 / torch.log2(ranks.float() + 1), torch.zeros(1))
+    dcg = torch.where(found, 1.0 / torch.log2(ranks.float() + 1), torch.zeros_like(ranks, dtype=torch.float))
     return dcg.mean().item()
 
 
@@ -185,6 +190,8 @@ def build_time_encoder(args, embed_dim: int) -> nn.Module:
         return SinusoidalTimeEncoder(embed_dim=embed_dim)
     elif args.encoder == "bucket":
         return BucketTimeEncoder(embed_dim=embed_dim, n_buckets=args.n_buckets)
+    elif args.encoder == "none":
+        return NullTimeEncoder(embed_dim=embed_dim)
     else:
         raise ValueError(f"Unknown encoder: {args.encoder}")
 
@@ -210,6 +217,7 @@ def main() -> None:
     train_loader, val_loader, test_loader, n_items = get_ml1m_loaders(
         data_dir=args.data_dir,
         max_seq_len=args.max_seq_len,
+        max_train_per_user=args.max_train_per_user,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         synthetic=args.synthetic,
@@ -241,16 +249,13 @@ def main() -> None:
         model.time_encoder.update_grid(first_dt.to(device))
         print("  KAN time grid updated on warm-up batch")
 
-    # ── Training ──────────────────────────────────────────────────────────
+    # ── Training (BPR loss with in-batch negative sampling) ───────────────
     print("\n[3/4] Training...")
     optimizer = torch.optim.Adam(
         model.parameters(), lr=args.lr, weight_decay=args.weight_decay
     )
-    criterion = nn.CrossEntropyLoss()
     best_ndcg10 = 0.0
     best_ckpt = save_dir / f"best_{args.encoder}.pt"
-
-    all_items = torch.arange(1, n_items + 1, device=device)
 
     for epoch in range(1, args.epochs + 1):
         model.train()
@@ -260,13 +265,25 @@ def main() -> None:
         for step, (item_seq, delta_t, labels) in enumerate(train_loader):
             item_seq = item_seq.to(device)
             delta_t  = delta_t.to(device)
-            labels   = labels.to(device)   # (B,) item ids 1-indexed
+            labels   = labels.to(device)       # (B,) positive item ids (1-indexed)
+
+            # Sample one negative per example (uniform, not guaranteed non-positive)
+            neg_ids = torch.randint(1, n_items + 1, labels.shape, device=device)
 
             optimizer.zero_grad()
-            # Get all-item scores from last position
-            scores = model.predict(item_seq, delta_t, all_items)  # (B, n_items)
-            # CrossEntropyLoss expects class indices 0..(n_items-1)
-            loss = criterion(scores, labels - 1)
+
+            # Sequence representation from last position
+            h = model(item_seq, delta_t)[:, -1, :]  # (B, d)
+
+            pos_emb = model.item_emb(labels)    # (B, d)
+            neg_emb = model.item_emb(neg_ids)   # (B, d)
+
+            pos_scores = (h * pos_emb).sum(-1)  # (B,)
+            neg_scores = (h * neg_emb).sum(-1)  # (B,)
+
+            # BPR loss: -log σ(pos - neg)
+            loss = -nn.functional.logsigmoid(pos_scores - neg_scores).mean()
+
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             optimizer.step()
@@ -288,7 +305,7 @@ def main() -> None:
 
     # ── Evaluation ────────────────────────────────────────────────────────
     print("\n[4/4] Evaluating best model...")
-    model.load_state_dict(torch.load(best_ckpt, map_location=device))
+    model.load_state_dict(torch.load(best_ckpt, map_location=device, weights_only=True))
     test_metrics = evaluate(model, test_loader, device, n_items, args.k)
     latency_ms = measure_latency(model, test_loader, device, args.latency_batches)
 
@@ -299,6 +316,18 @@ def main() -> None:
     print(f"  Latency   : {latency_ms:.2f} ms/batch  (bs={args.batch_size})")
     print(f"  Params    : {n_params:,}")
     print(f"{'='*55}\n")
+
+    # Save per-run JSON for aggregation across seeds
+    result = {
+        "encoder": args.encoder,
+        "seed": args.seed,
+        "n_params": n_params,
+        "latency_ms": latency_ms,
+        **test_metrics,
+    }
+    json_path = save_dir / f"results_seed{args.seed}.json"
+    json_path.write_text(json.dumps(result, indent=2))
+    print(f"Results saved → {json_path}")
 
     if args.plot_decay and args.encoder == "kan":
         plot_decay_curve(model.time_encoder, str(save_dir))
