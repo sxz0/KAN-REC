@@ -1,0 +1,45 @@
+# RecBole config — BERT4Rec on ML-1M
+
+# --- Dataset ---
+USER_ID_FIELD: user_id
+ITEM_ID_FIELD: item_id
+TIME_FIELD: timestamp
+load_col:
+    inter: [user_id, item_id, timestamp]
+min_user_inter_num: 5
+min_item_inter_num: 1
+
+# --- Split: temporal leave-one-out ---
+eval_args:
+    split: {LS: 'valid_and_test'}
+    group_by: user
+    order: TO
+    mode: full
+
+# --- Model ---
+hidden_size: 64
+num_attention_heads: 1
+num_hidden_layers: 2
+hidden_act: gelu
+hidden_dropout_prob: 0.2
+attn_dropout_prob: 0.2
+MAX_ITEM_LIST_LENGTH: 20
+mask_ratio: 0.2
+loss_type: CE
+
+# --- Training ---
+epochs: 50
+train_batch_size: 256
+eval_batch_size: 256
+learning_rate: 0.001
+weight_decay: 1e-6
+stopping_step: 10
+
+# --- Evaluation ---
+metrics: [Hit, NDCG]
+topk: [5, 10, 20]
+valid_metric: NDCG@10
+
+# --- Reproducibility ---
+seed: 42
+reproducibility: True

@@ -8,7 +8,7 @@ import torch.nn as nn
 
 class DeepFM(nn.Module):
     """
-    DeepFM (Guo et al., IJCAI 2017) with a swappable numerical encoder.
+    DeepFM (Guo et al., IJCAI 2017) with swappable numerical encoder and deep component.
 
     Architecture:
         Categorical  →  Embedding lookup          ┐
@@ -16,7 +16,9 @@ class DeepFM(nn.Module):
                                                    ┘
         FM first-order:  Σⱼ wⱼᶜᵃᵗ[cⱼ] + Σⱼ wⱼ·xⱼ + b   → scalar
         FM second-order: 0.5*(‖Σe‖² − Σ‖e‖²)             → scalar
-        Deep (MLP):      flatten(all_emb) → hidden layers  → scalar
+        Deep:            flatten(all_emb) → hidden layers  → scalar
+                         deep_type="mlp" → Linear+ReLU stack
+                         deep_type="kan" → KANLinear stack (spline-as-activation)
         Output:          σ(first + second + deep)
     """
 
@@ -28,6 +30,9 @@ class DeepFM(nn.Module):
         hidden_dims: List[int],
         dropout: float,
         numerical_encoder: nn.Module,
+        deep_type: str = "mlp",
+        kan_grid_size: int = 5,
+        kan_spline_order: int = 3,
     ):
         super().__init__()
         n_cat = len(cat_vocab_sizes)
@@ -36,6 +41,7 @@ class DeepFM(nn.Module):
         self.n_cat = n_cat
         self.n_num = n_numerical_fields
         self.embed_dim = embed_dim
+        self.deep_type = deep_type
         self.numerical_encoder = numerical_encoder
 
         # --- Categorical embeddings (second-order FM + deep) ---
@@ -56,16 +62,36 @@ class DeepFM(nn.Module):
         self.num_linear_b = nn.Parameter(torch.zeros(n_numerical_fields))
         self.global_bias = nn.Parameter(torch.zeros(1))
 
-        # --- Deep MLP ---
-        mlp_layers: list[nn.Module] = []
+        # --- Deep component (MLP or KAN) ---
         in_dim = n_fields * embed_dim
-        for h in hidden_dims:
-            mlp_layers += [nn.Linear(in_dim, h), nn.ReLU()]
-            if dropout > 0.0:
-                mlp_layers.append(nn.Dropout(dropout))
-            in_dim = h
-        mlp_layers.append(nn.Linear(in_dim, 1, bias=False))
-        self.mlp = nn.Sequential(*mlp_layers)
+        if deep_type == "mlp":
+            layers: list[nn.Module] = []
+            for h in hidden_dims:
+                layers += [nn.Linear(in_dim, h), nn.ReLU()]
+                if dropout > 0.0:
+                    layers.append(nn.Dropout(dropout))
+                in_dim = h
+            layers.append(nn.Linear(in_dim, 1, bias=False))
+            self.deep = nn.Sequential(*layers)
+        elif deep_type == "kan":
+            from efficient_kan import KANLinear
+            # LayerNorm before first KAN layer: concatenated embeddings have
+            # variance ∝ n_fields*d at init, causing logit explosion without normalisation.
+            kan_layers: list[nn.Module] = [nn.LayerNorm(in_dim)]
+            for h in hidden_dims:
+                kan_layers.append(KANLinear(
+                    in_dim, h,
+                    grid_size=kan_grid_size,
+                    spline_order=kan_spline_order,
+                    scale_noise=0.01,
+                ))
+                in_dim = h
+            kan_layers.append(KANLinear(in_dim, 1, grid_size=kan_grid_size,
+                                        spline_order=kan_spline_order,
+                                        scale_noise=0.01))
+            self.deep = nn.Sequential(*kan_layers)
+        else:
+            raise ValueError(f"deep_type must be 'mlp' or 'kan', got '{deep_type}'")
 
         self._init_weights()
 
@@ -109,7 +135,23 @@ class DeepFM(nn.Module):
         second_order = 0.5 * (sum_sq - sq_sum)     # (batch,)
 
         # ── Deep ─────────────────────────────────────────────────────────────
-        flat = all_emb.view(all_emb.size(0), -1)   # (batch, n_fields*d)
-        deep_out = self.mlp(flat).squeeze(-1)       # (batch,)
+        flat = all_emb.view(all_emb.size(0), -1)    # (batch, n_fields*d)
+        deep_out = self.deep(flat).squeeze(-1)       # (batch,)
 
         return torch.sigmoid(first_order + second_order + deep_out)
+
+    def update_deep_grid(self, cat_x: torch.Tensor, num_x: torch.Tensor) -> None:
+        """Adapt KAN deep-layer grids to the data distribution. Call once before training."""
+        if self.deep_type != "kan":
+            return
+        with torch.no_grad():
+            cat_emb = torch.stack(
+                [emb(cat_x[:, j]) for j, emb in enumerate(self.cat_embeddings)], dim=1
+            )
+            num_emb = self.numerical_encoder(num_x)
+            flat = torch.cat([cat_emb, num_emb], dim=1).view(cat_x.size(0), -1)
+            x = flat
+            for layer in self.deep:
+                if hasattr(layer, "update_grid"):
+                    layer.update_grid(x)
+                x = layer(x)

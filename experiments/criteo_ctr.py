@@ -15,6 +15,7 @@ Full run (requires Criteo train.txt):
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -71,6 +72,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--embed-dim", type=int, default=16)
     p.add_argument("--hidden-dims", type=int, nargs="+", default=[400, 400])
     p.add_argument("--dropout", type=float, default=0.0)
+    p.add_argument("--deep-type", choices=["mlp", "kan"], default="mlp",
+                   help="Deep component type: standard MLP or KAN interaction layer")
+    p.add_argument("--deep-hidden-dims", type=int, nargs="+", default=None,
+                   help="Hidden dims for deep component (default: --hidden-dims value)")
 
     # Training
     p.add_argument("--epochs", type=int, default=3)
@@ -157,14 +162,16 @@ def main() -> None:
     np.random.seed(args.seed)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    save_dir = Path(args.save_dir)
+    deep_hidden = args.deep_hidden_dims if args.deep_hidden_dims is not None else args.hidden_dims
+    run_name = f"{args.encoder}_deep{args.deep_type}"
+    save_dir = Path(args.save_dir) / run_name
     save_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"\n{'='*50}")
+    print(f"\n{'='*55}")
     print(f"  KAN-REC CTR Experiment")
-    print(f"  Encoder : {args.encoder}")
-    print(f"  Device  : {device}")
-    print(f"{'='*50}")
+    print(f"  Encoder   : {args.encoder}  |  Deep: {args.deep_type}")
+    print(f"  Device    : {device}")
+    print(f"{'='*55}")
 
     # ── Data ──────────────────────────────────────────────────────────────────
     print("\n[1/4] Loading data...")
@@ -196,19 +203,24 @@ def main() -> None:
         cat_vocab_sizes=cat_vocab_sizes,
         n_numerical_fields=N_NUMERICAL,
         embed_dim=args.embed_dim,
-        hidden_dims=args.hidden_dims,
+        hidden_dims=deep_hidden,
         dropout=args.dropout,
         numerical_encoder=numerical_encoder,
+        deep_type=args.deep_type,
     ).to(device)
 
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"  Parameters: {n_params:,}")
 
-    # Warm up KAN grid on first training batch
+    # Warm up KAN grids on first training batch
+    first_num, first_cat, _ = next(iter(train_loader))
+    first_num, first_cat = first_num.to(device), first_cat.to(device)
     if args.encoder == "kan":
-        first_num, _, _ = next(iter(train_loader))
-        model.numerical_encoder.update_grid(first_num.to(device))
-        print("  KAN grid updated on warm-up batch")
+        model.numerical_encoder.update_grid(first_num)
+        print("  KAN numerical encoder grid updated")
+    if args.deep_type == "kan":
+        model.update_deep_grid(first_cat, first_num)
+        print("  KAN deep layer grid updated")
 
     # ── Training ──────────────────────────────────────────────────────────────
     print("\n[3/4] Training...")
@@ -217,7 +229,7 @@ def main() -> None:
     )
     criterion = nn.BCELoss()
     best_val_auc = 0.0
-    best_ckpt = save_dir / f"best_{args.encoder}.pt"
+    best_ckpt = save_dir / f"best_{run_name}.pt"
 
     for epoch in range(1, args.epochs + 1):
         model.train()
@@ -233,6 +245,7 @@ def main() -> None:
             preds = model(cat_x, num_x)
             loss = criterion(preds, labels)
             loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             optimizer.step()
             epoch_loss += loss.item()
 
@@ -257,19 +270,32 @@ def main() -> None:
 
     # ── Evaluation ────────────────────────────────────────────────────────────
     print("\n[4/4] Evaluating best model...")
-    model.load_state_dict(torch.load(best_ckpt, map_location=device))
+    model.load_state_dict(torch.load(best_ckpt, map_location=device, weights_only=True))
     test_auc, test_ll = evaluate(model, test_loader, device)
     latency_ms = measure_latency(
         model, test_loader, device, n_batches=args.latency_batches
     )
 
-    print(f"\n{'='*50}")
-    print(f"  Encoder    : {args.encoder}")
+    print(f"\n{'='*55}")
+    print(f"  Encoder    : {args.encoder}  |  Deep: {args.deep_type}")
     print(f"  Test AUC   : {test_auc:.4f}")
     print(f"  Test LogLoss: {test_ll:.4f}")
     print(f"  Latency    : {latency_ms:.2f} ms/batch  (bs={args.batch_size})")
     print(f"  Params     : {n_params:,}")
-    print(f"{'='*50}\n")
+    print(f"{'='*55}\n")
+
+    result = {
+        "encoder": args.encoder,
+        "deep_type": args.deep_type,
+        "seed": args.seed,
+        "n_params": n_params,
+        "latency_ms": latency_ms,
+        "AUC": test_auc,
+        "LogLoss": test_ll,
+    }
+    json_path = save_dir / f"results_seed{args.seed}.json"
+    json_path.write_text(json.dumps(result, indent=2))
+    print(f"Results saved → {json_path}")
 
     if args.plot_splines and args.encoder == "kan":
         plot_splines(model.numerical_encoder, str(save_dir))

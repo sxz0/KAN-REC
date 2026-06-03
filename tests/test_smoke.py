@@ -135,6 +135,32 @@ class TestDeepFM:
         grads = [p.grad for p in model.parameters() if p.grad is not None]
         assert len(grads) > 0
 
+    @pytest.mark.parametrize("encoder_name", ["kan", "raw"])
+    def test_kan_deep_output_shape(self, vocab_sizes, num_x, cat_x, encoder_name):
+        enc = build_encoder(encoder_name, N_NUM, EMBED)
+        model = DeepFM(vocab_sizes, N_NUM, EMBED, [32], 0.0, enc, deep_type="kan")
+        out = model(cat_x, num_x)
+        assert out.shape == (BATCH,)
+        assert (out >= 0).all() and (out <= 1).all()
+
+    def test_kan_deep_backward(self, vocab_sizes, num_x, cat_x):
+        enc = build_encoder("kan", N_NUM, EMBED)
+        model = DeepFM(vocab_sizes, N_NUM, EMBED, [32], 0.0, enc, deep_type="kan")
+        loss = torch.nn.BCELoss()(model(cat_x, num_x), torch.zeros(BATCH))
+        loss.backward()
+        grads = [p.grad for p in model.parameters() if p.grad is not None]
+        assert len(grads) > 0
+
+    def test_kan_deep_update_grid_no_crash(self, vocab_sizes, num_x, cat_x):
+        enc = build_encoder("raw", N_NUM, EMBED)
+        model = DeepFM(vocab_sizes, N_NUM, EMBED, [32], 0.0, enc, deep_type="kan")
+        model.update_deep_grid(cat_x, num_x)  # should not raise
+
+    def test_invalid_deep_type_raises(self, vocab_sizes, num_x, cat_x):
+        enc = build_encoder("raw", N_NUM, EMBED)
+        with pytest.raises(ValueError):
+            DeepFM(vocab_sizes, N_NUM, EMBED, [32], 0.0, enc, deep_type="unknown")
+
 
 # ── Data pipeline tests ───────────────────────────────────────────────────────
 
