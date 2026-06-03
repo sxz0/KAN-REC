@@ -1,0 +1,24 @@
+# Core deep learning
+torch==2.12.0
+torchvision==0.27.0
+
+# KAN implementations
+efficient-kan @ git+https://github.com/Blealtan/efficient-kan.git@7b6ce1c87f18c8bc90c208f6b494042344216b11
+pykan==0.2.8
+
+# Recommendation framework (baselines, evaluation, data pipelines)
+recbole==1.2.0
+
+# Scientific computing
+numpy==2.4.4
+scipy==1.17.1
+scikit-learn==1.9.0
+pandas==3.0.3
+
+# Visualization
+matplotlib==3.10.9
+seaborn==0.13.2
+
+# Notebooks
+jupyter
+ipykernel

@@ -1,0 +1,35 @@
+# Virtual environment
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Data (raw datasets are large and not versioned)
+data/
+dataset/
+*.csv
+*.tsv
+*.gz
+*.zip
+
+# Experiment outputs
+saved/
+log/
+*.log
+runs/
+
+# Notebooks checkpoints
+.ipynb_checkpoints/
+
+# IDE
+.vscode/
+.idea/
+.claude/
+
+# OS
+.DS_Store
