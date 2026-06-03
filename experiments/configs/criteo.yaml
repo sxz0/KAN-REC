@@ -1,0 +1,36 @@
+# Default configuration for the Criteo CTR experiment.
+# Override any value with CLI flags, e.g.:
+#   python experiments/criteo_ctr.py --encoder autodis --epochs 5
+
+data:
+  path: "data/criteo/train.txt"  # path to raw Criteo train.txt
+  sample_size: 1_000_000         # null = use entire file
+  val_frac: 0.1
+  test_frac: 0.1
+  batch_size: 4096
+  cat_vocab_size: 10_000
+  num_workers: 4
+
+encoder:
+  type: kan           # kan | autodis | raw
+  # KAN options
+  grid_size: 5
+  spline_order: 3
+  # AutoDis options
+  n_buckets: 16
+
+model:
+  embed_dim: 16
+  hidden_dims: [400, 400]
+  dropout: 0.0
+
+training:
+  epochs: 3
+  lr: 0.001
+  weight_decay: 0.000001
+  seed: 42
+
+output:
+  save_dir: "saved"
+  plot_splines: true
+  latency_batches: 50
