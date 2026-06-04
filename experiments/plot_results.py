@@ -1,11 +1,13 @@
 """
 KAN-REC results visualisation.
 
-Produces four figures saved to saved/figures/:
+Produces figures saved to saved/figures/:
   1. bar_metrics.png     — HR@10 & NDCG@10 with error bars (main paper figure)
   2. all_metrics.png     — all 6 metrics in a grid
   3. learning_curves.png — training loss over epochs per encoder
   4. decay_curves.png    — KAN ψ(Δt) for all seeds + mean
+  5. ctr_bar.png         — CTR AUC comparison (Phase 3)
+  6. cross_dataset.png   — ML-1M vs Amazon HR@10 (Phase 5b)
 
 Usage:
     python experiments/plot_results.py --save-dir saved

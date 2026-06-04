@@ -1,69 +1,100 @@
 # KAN-REC
 
-**Interpretable Feature-Based Recommendation via Kolmogorov-Arnold Numerical Encoders**
-
-> Research paper implementation targeting RecSys / CIKM / SIGIR 2026.
+**Interpretable Numerical and Temporal Encoders for Recommendation via Kolmogorov-Arnold Networks**
 
 ---
 
 ## Overview
 
-KAN-REC replaces the discretization-based numerical feature encoders used in modern recommender systems with **continuous, learnable B-splines** (Kolmogorov-Arnold Networks). Unlike AutoDis, which still requires a bucketing step, a KAN edge is a native univariate mapping `φ: ℝ → ℝᵈ` — no buckets, no approximation, directly plottable after training.
+KAN-REC replaces discretization-based numerical encoders in modern recommender systems with **continuous, learnable B-splines** from Kolmogorov-Arnold Networks. A KAN edge is a native univariate mapping `φ: ℝ → ℝᵈ` — no buckets, no approximation, directly plottable after training.
 
-The same mechanism is applied to temporal gaps in sequential recommendation, replacing TiSASRec's fixed bucket/sinusoidal encoding with a learned decay curve `ψ(Δt)` that reveals how user interest attenuates over time.
+The same mechanism is applied to temporal gaps in sequential recommendation: instead of TiSASRec's fixed bucket or sinusoidal encoding, a learned spline `ψ(Δt)` captures how user interest attenuates over time as a readable curve. After training, each spline can be fitted symbolically (exponential decay, power law, etc.) to produce a closed-form scoring rule.
 
 ```
-Input fields
-  ├─ Categorical  →  standard embedding lookup        (unchanged)
-  ├─ Numerical    →  KAN numerical encoder  φ(x)      [Phase 1]
-  └─ Temporal     →  KAN time encoder       ψ(Δt)     [Phase 2]
+Input
+  ├─ Categorical fields  ──→  embedding lookup          (standard)
+  ├─ Numerical fields    ──→  KAN encoder  φ(x)         (ours)
+  └─ Temporal gaps       ──→  KAN encoder  ψ(Δt)        (ours)
            │
-     Concatenate  →  flat feature vector
+     concatenate + attention (TiSASRec / DeepFM)
            │
-     KAN interaction layer  (EfficientKAN, 1-2 layers) [Phase 3]
+     KAN interaction layer    (ours, CTR only)
            │
-     Prediction head  →  ŷ
-           │
-  [post-training]  Prune + symbolic fit  →  closed-form scoring rule  [Phase 4]
+     prediction head  ──→  ŷ
 ```
 
 ---
 
-## Key Contributions
+## Contributions
 
-| # | Contribution | Status |
-|---|---|---|
-| 1 | **KAN numerical encoder** — continuous, discretization-free numerical embedding for CTR | Done |
-| 2 | **KAN time encoder** — learnable spline over Δt replacing TiSASRec bucketing | Done |
-| 3 | **KAN interaction layer** — EfficientKAN deep component in DeepFM | Done |
-| 4 | **Symbolic extraction** — closed-form scoring rules from trained splines | Done |
-| 5 | Full experimental suite (RecBole baselines, multi-dataset) | Planned |
+| Contribution | Description |
+|---|---|
+| **KAN numerical encoder** | Continuous, discretization-free field embedding for CTR; replaces AutoDis bucketing with a spline `φ(x)` per numerical field |
+| **KAN time encoder** | Learnable spline `ψ(Δt)` over log-normalised temporal gaps in TiSASRec; no fixed basis functions |
+| **KAN interaction layer** | EfficientKAN deep component inside DeepFM, replacing the standard MLP over concatenated embeddings |
+| **Symbolic extraction** | Post-training curve fitting of `ψ(Δt)` to closed-form functions; 86% of dimensions fit with R² > 0.95 |
 
 ---
 
 ## Results
 
-### Phase 2 — Sequential Recommendation on ML-1M
+### Sequential Recommendation on MovieLens-1M
 
-TiSASRec with swappable time encoder · 50 epochs · 60k train samples · 3 seeds · GPU
+TiSASRec with swappable time encoder · temporal leave-one-out split · 50 epochs · 3 seeds
 
 | Time Encoder | HR@5 | HR@10 | HR@20 | NDCG@10 | Latency | Params |
 |---|---|---|---|---|---|---|
-| SASRec (no time) | 0.0468 ±0.0031 | 0.0868 ±0.0069 | 0.1510 ±0.0067 | 0.0408 ±0.0031 | 1.65 ms | 343k |
+| No time (SASRec) | 0.0468 ±0.0031 | 0.0868 ±0.0069 | 0.1510 ±0.0067 | 0.0408 ±0.0031 | 1.65 ms | 343k |
 | Sinusoidal | 0.0463 ±0.0031 | 0.0861 ±0.0065 | 0.1507 ±0.0090 | 0.0406 ±0.0025 | 1.73 ms | 343k |
 | Bucket (TiSASRec) | 0.0526 ±0.0018 | 0.0939 ±0.0043 | 0.1623 ±0.0067 | 0.0454 ±0.0020 | 1.82 ms | 360k |
 | **KAN (ours)** | **0.0547 ±0.0024** | **0.0969 ±0.0028** | **0.1662 ±0.0064** | **0.0454 ±0.0013** | 2.47 ms | 344k |
+| SASRec (RecBole†) | — | 0.1475 ±0.0037 | — | 0.0676 ±0.0013 | — | 328k |
 
-KAN achieves the best HR across all cutoffs, ties NDCG@10 with 15k fewer parameters than the bucket baseline, and has the tightest variance across seeds.
+† RecBole trains on all ratings (no rating-threshold filter) with full sliding-window data; not directly comparable but included as an upper-bound reference.
 
-### Phase 4 — Symbolic Extraction of ψ(Δt)
+KAN matches the NDCG@10 of the bucket baseline while using 15k fewer parameters, and achieves the best HR across all cutoffs. Its variance across seeds is the tightest of all encoders.
 
-After training, 86% of the 64 embedding dimensions (55/64) fit a symbolic formula with R² > 0.95:
-- 50% of dimensions learn monotonically **decreasing** responses (short-term recency bias)
-- 44% learn monotonically **increasing** responses (long-range context retention)
-- 6% learn non-monotone patterns
+### KAN Time Encoder Hyperparameter Sensitivity
 
-The mean curve is approximately flat because opposing dimensions cancel — the encoder learns both short-term and long-term temporal signals simultaneously within a single spline layer.
+Grid search over spline grid size and polynomial order (30 epochs each, single seed):
+
+| | order=2 | order=3 | order=4 |
+|---|:---:|:---:|:---:|
+| **grid=3** | 0.0397 | 0.0365 | 0.0388 |
+| **grid=5** | 0.0420 | 0.0390 | **0.0441** |
+| **grid=10** | 0.0429 | 0.0411 | 0.0440 |
+| **grid=20** | 0.0375 | 0.0379 | 0.0363 |
+
+Values are NDCG@10. Grid size 20 overfits; the sweet spot is grid=5–10 with order=3–4. Parameter cost of the spline grid is negligible (< 1k extra params across all configs).
+
+### Symbolic Interpretation of ψ(Δt)
+
+After training on ML-1M, the 64-dimensional KAN time encoder is analysed per dimension:
+
+- **55/64 dimensions (86%)** fit a symbolic formula with R² > 0.95
+- **50%** learn monotonically decreasing responses — recency bias (users favour recent interactions)
+- **44%** learn monotonically increasing responses — long-range context retention
+- **6%** learn non-monotone patterns
+- Best-fit families: exponential decay and power law (22 dimensions each)
+
+The mean curve is approximately flat because opposing dimensions cancel — the encoder jointly represents both short-term recency and long-range context within a single trainable layer.
+
+### CTR Prediction on Criteo (200k rows)
+
+DeepFM with swappable numerical encoder and deep component · 10 epochs · 3 seeds
+
+| Encoder | Deep | AUC | LogLoss |
+|---|---|---|---|
+| Raw (z-score) | MLP | 0.7085 ±0.0021 | — |
+| KAN | MLP | in progress | — |
+| Raw (z-score) | KAN | in progress | — |
+| KAN | KAN | in progress | — |
+
+Full CTR results with class-weighted loss (pos_weight ≈ 32 for the 3% CTR subset) are running. The raw+MLP baseline is included to anchor the scale.
+
+### Amazon Beauty (in progress)
+
+4 time encoders × 3 seeds on the Amazon Beauty 5-core dataset (14,993 users, 12,086 items, mean sequence length 8.7) are running. Results will be added when complete.
 
 ---
 
@@ -72,11 +103,11 @@ The mean curve is approximately flat because opposing dimensions cancel — the 
 ```
 src/
   encoders/
-    kan_numerical.py     # KAN numerical encoder: φ: ℝ → ℝᵈ per field (Phase 1)
-    kan_time.py          # KAN time encoder: ψ: ℝ₊ → ℝᵈ over log-normalised Δt (Phase 2)
+    kan_numerical.py     # KAN numerical encoder φ: ℝ → ℝᵈ per field
+    kan_time.py          # KAN time encoder ψ: ℝ₊ → ℝᵈ over log-normalised Δt
     raw_norm.py          # Baseline: z-score normalisation + linear projection
   baselines/
-    autodis.py           # AutoDis encoder (KDD 2021 baseline)
+    autodis.py           # AutoDis encoder (KDD 2021)
     time_sinusoidal.py   # Fixed sinusoidal time encoding
     time_buckets.py      # TiSASRec-style bucketed Δt embedding
     time_null.py         # No time encoding (plain SASRec)
@@ -86,17 +117,21 @@ src/
   data/
     criteo.py            # Criteo CTR data pipeline
     ml1m.py              # MovieLens-1M sequential rec pipeline
+    amazon.py            # Amazon review datasets (Beauty, Sports, etc.)
+    recbole_converter.py # Converts data to RecBole .inter format
 
 experiments/
-  criteo_ctr.py          # Phase 1 & 3: CTR experiment on Criteo
-  sequential_rec.py      # Phase 2: sequential rec on ML-1M
-  symbolic_extraction.py # Phase 4: symbolic fit to learned ψ(Δt)
+  criteo_ctr.py          # CTR experiment on Criteo
+  sequential_rec.py      # Sequential rec on ML-1M or Amazon
+  symbolic_extraction.py # Symbolic fit to learned ψ(Δt)
+  ablation_kan.py        # Grid × order hyperparameter sweep
+  recbole_baselines.py   # SASRec / BERT4Rec via RecBole
   aggregate_results.py   # Multi-seed mean ± std table
   plot_results.py        # Bar charts, learning curves, decay curves
 
 tests/
-  test_smoke.py          # Phase 1 & 3 smoke tests (53 tests total)
-  test_smoke_phase2.py   # Phase 2 smoke tests
+  test_smoke.py          # CTR model smoke tests (53 tests)
+  test_smoke_phase2.py   # Sequential rec smoke tests
 ```
 
 ---
@@ -106,20 +141,20 @@ tests/
 ```bash
 python -m venv .venv && source .venv/bin/activate
 
-# CUDA build (required — CPU-only torch will be slow):
+# CUDA build (required — CPU torch is too slow for full runs):
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
 
 # Remaining dependencies:
 pip install -r requirements.txt
 ```
 
-Tested with Python 3.12, CUDA 12.0, GTX 1650.
+Tested with Python 3.12, CUDA 12.0, GTX 1650 (4 GB VRAM).
 
 ---
 
 ## Data
 
-### MovieLens-1M (Phase 2)
+### MovieLens-1M
 
 ```bash
 mkdir -p data/ml1m
@@ -127,64 +162,92 @@ wget -P data/ml1m https://files.grouplens.org/datasets/movielens/ml-1m.zip
 unzip data/ml1m/ml-1m.zip -d data/ml1m/
 ```
 
-### Criteo (Phase 1 & 3)
+### Amazon Beauty (and other subsets)
 
-Download `train.txt` from the [Criteo Labs dataset page](https://labs.criteo.com/2014/02/download-dataset/) and place at `data/criteo/train.txt`.
+```bash
+mkdir -p data/amazon
+wget -P data/amazon \
+  "https://snap.stanford.edu/data/amazon/productGraph/categoryFiles/reviews_Beauty_5.json.gz"
+```
 
-Both experiments also support `--synthetic` for unit testing and CI without data downloads.
+Other subsets: replace `Beauty` with `Sports_and_Outdoors`, `Toys_and_Games`, or `Clothing_Shoes_and_Jewelry`.
+
+### Criteo
+
+Download `train.txt` from the [Criteo Labs dataset page](https://labs.criteo.com/2014/02/download-dataset/) and place at `data/criteo/train.txt`. Both experiments also support `--synthetic` for testing without data downloads.
 
 ---
 
 ## Running Experiments
 
-### Phase 2 — Sequential Recommendation (ML-1M)
+### Sequential Recommendation
 
 ```bash
-# Single encoder:
+# Single run:
 python experiments/sequential_rec.py \
-    --data-dir data/ml1m --encoder kan \
+    --data-source ml1m \
+    --encoder kan \
     --epochs 50 --max-train-per-user 10 --plot-decay
 
 # All encoders × 3 seeds:
 for ENC in none sinusoidal bucket kan; do
   for SEED in 42 123 456; do
     python experiments/sequential_rec.py \
-        --data-dir data/ml1m --encoder $ENC \
-        --epochs 50 --seed $SEED
+        --data-source ml1m --encoder $ENC --epochs 50 --seed $SEED
   done
 done
 
-# Aggregate results table:
-python experiments/aggregate_results.py
+# Amazon Beauty (same interface):
+python experiments/sequential_rec.py \
+    --data-source amazon --amazon-subset Beauty --encoder kan --epochs 50
 
-# All figures:
-python experiments/plot_results.py
+# Results table:
+python experiments/aggregate_results.py
 ```
 
-**Encoder choices:** `none` (SASRec, no time), `sinusoidal`, `bucket` (TiSASRec), `kan` (ours)
+Encoder choices: `none` (SASRec, no time), `sinusoidal`, `bucket` (TiSASRec), `kan` (ours).
 
-### Phase 1 & 3 — CTR Prediction (Criteo)
+### CTR Prediction
 
 ```bash
 # KAN encoder + KAN deep component:
 python experiments/criteo_ctr.py \
-    --data-path data/criteo/train.txt --sample-size 1000000 \
-    --encoder kan --deep-type kan --deep-hidden-dims 64 \
-    --epochs 5 --plot-splines
+    --data-path data/criteo/train.txt \
+    --encoder kan --deep-type kan --epochs 10 --plot-splines
 
 # Synthetic smoke run (no data needed):
 python experiments/criteo_ctr.py --synthetic --encoder kan --deep-type kan --epochs 2
 ```
 
-**Encoder choices:** `raw`, `kan`, `autodis`  
-**Deep component:** `--deep-type mlp` (standard) or `--deep-type kan` (Phase 3)
+Encoder choices: `raw`, `kan`, `autodis`. Deep component: `--deep-type mlp` (standard) or `--deep-type kan`.
 
-### Phase 4 — Symbolic Extraction
+### Symbolic Extraction
 
 ```bash
-# Requires a trained KAN sequential model in saved/kan/
+# Requires a trained KAN sequential model in saved/ml1m/kan/
 python experiments/symbolic_extraction.py
 # Output: saved/figures/symbolic_extraction.png
+```
+
+### Hyperparameter Ablation
+
+```bash
+python experiments/ablation_kan.py --epochs 30
+# Sweeps grid_size ∈ {3,5,10,20} × spline_order ∈ {2,3,4}
+```
+
+### RecBole Baselines
+
+```bash
+# Convert data first (once per dataset):
+python src/data/recbole_converter.py
+python -m src.data.amazon --convert-recbole
+
+# Run SASRec and BERT4Rec:
+python experiments/recbole_baselines.py \
+    --models sasrec bert4rec --seeds 42 123 456 --dataset ml1m
+python experiments/recbole_baselines.py \
+    --models sasrec --seeds 42 123 456 --dataset amazon-beauty
 ```
 
 ---
@@ -193,14 +256,14 @@ python experiments/symbolic_extraction.py
 
 ```bash
 .venv/bin/python -m pytest tests/ -v
-# 53 tests, ~4s
+# 53 tests, ~4 s
 ```
 
 ---
 
 ## Δt Normalisation
 
-Raw timestamps are normalised as `log1p(gap_seconds / 3600)` before entering the KAN time encoder. This maps:
+Raw timestamps are normalised as `log1p(gap_seconds / 3600)` before the KAN time encoder. This maps:
 
 | Gap | Normalised value |
 |---|---|
@@ -211,29 +274,29 @@ Raw timestamps are normalised as `log1p(gap_seconds / 3600)` before entering the
 | 1 month | 5.87 |
 | 1 year | ~9.1 |
 
-The KAN grid is set to `(0.0, 10.0)` to cover the full range.
+The KAN grid is initialised over `(0.0, 10.0)` to cover the full observed range.
 
 ---
 
-## Why KAN Here, Not Somewhere Else
+## Why KAN Here, Not Everywhere
 
-| Component | Standard approach | KAN approach | Advantage |
+| Component | Standard | KAN approach | Advantage |
 |---|---|---|---|
 | Numerical encoder | AutoDis bucketing | Spline `φ(x)` per field | No discretization; monotonicity-enforceable; directly plottable |
-| Time encoder | Fixed sinusoidal or bucketed Δt | Learnable spline `ψ(Δt)` | Continuous; temporal-decay shape is readable |
-| Interaction layer | Deep MLP (black box) | Shallow KAN (edge functions) | Symbolic extraction tractable; per-field curves visible |
+| Time encoder | Fixed sinusoidal or bucketed Δt | Learnable spline `ψ(Δt)` | Shape readable; symbolic extraction tractable |
+| Interaction layer | Deep MLP (black box) | Shallow KAN (edge functions) | Per-field interaction curves visible post-training |
 
-KAN is used where the univariate-function structure is the point — not as a generic MLP replacement.
+KAN is applied where the univariate-function structure is the point — not as a general MLP replacement.
 
 ---
 
 ## References
 
-- **AutoDis** — Guo et al., KDD 2021. `arXiv:2012.08986` — main CTR baseline
-- **TiSASRec** — Li et al., WSDM 2020 — time-aware sequential rec baseline
-- **EfficientKAN** — Blealtan, GitHub 2024 — B-spline KAN implementation used throughout
-- **KAN 2.0** — Liu et al., `arXiv:2408.10205` — symbolic fitting reference
-- **KarSein** — Shi et al., `arXiv:2408.08713` — KAN interaction layer for CTR (related work)
-- **TabKANet** — Liu et al., ScienceDirect 2025 — KAN numerical encoder for tabular data (related work)
-- **ShapKAN** — Yang et al., `arXiv:2510.01663` — pruning for stable symbolic extraction
-- **DeepFM** — Guo et al., IJCAI 2017 — base CTR model architecture
+- **AutoDis** — Guo et al., KDD 2021. `arXiv:2012.08986`
+- **TiSASRec** — Li et al., WSDM 2020
+- **EfficientKAN** — Blealtan, GitHub 2024
+- **KAN 2.0** — Liu et al., `arXiv:2408.10205`
+- **KarSein** — Shi et al., `arXiv:2408.08713`
+- **TabKANet** — Liu et al., ScienceDirect 2025
+- **ShapKAN** — Yang et al., `arXiv:2510.01663`
+- **DeepFM** — Guo et al., IJCAI 2017

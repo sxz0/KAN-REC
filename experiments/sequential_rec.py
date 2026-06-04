@@ -32,6 +32,7 @@ from src.baselines.time_buckets import BucketTimeEncoder
 from src.baselines.time_null import NullTimeEncoder
 from src.baselines.time_sinusoidal import SinusoidalTimeEncoder
 from src.data.ml1m import get_ml1m_loaders
+from src.data.amazon import get_amazon_loaders
 from src.encoders.kan_time import KANTimeEncoder
 from src.models.tisasrec_kan import TiSASRec
 
@@ -42,7 +43,14 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="KAN-REC sequential rec on ML-1M")
 
     # Data
-    p.add_argument("--data-dir", default="data/ml1m")
+    p.add_argument("--data-source", choices=["ml1m", "amazon"], default="ml1m",
+                   help="Dataset to use: ml1m or amazon")
+    p.add_argument("--amazon-subset", default="Beauty",
+                   choices=["Beauty", "Sports_and_Outdoors", "Toys_and_Games",
+                            "Clothing_Shoes_and_Jewelry"],
+                   help="Amazon subset (only used when --data-source amazon)")
+    p.add_argument("--data-dir", default=None,
+                   help="Data directory (default: data/ml1m or data/amazon)")
     p.add_argument("--max-seq-len", type=int, default=20)
     p.add_argument("--max-train-per-user", type=int, default=10,
                    help="Sliding windows per user for training (0=all, N=last N only)")
@@ -204,26 +212,44 @@ def main() -> None:
     np.random.seed(args.seed)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    save_dir = Path(args.save_dir) / args.encoder
+
+    # Dataset tag used for save directory prefix
+    if args.data_source == "amazon":
+        dataset_tag = f"amazon_{args.amazon_subset.lower().split('_')[0]}"
+    else:
+        dataset_tag = "ml1m"
+    save_dir = Path(args.save_dir) / dataset_tag / args.encoder
     save_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"\n{'='*55}")
-    print(f"  KAN-REC Sequential Rec  |  Encoder: {args.encoder}")
+    print(f"  KAN-REC Sequential Rec  |  Dataset: {dataset_tag}  |  Encoder: {args.encoder}")
     print(f"  Device: {device}")
     print(f"{'='*55}")
 
     # ── Data ──────────────────────────────────────────────────────────────
     print("\n[1/4] Loading data...")
-    train_loader, val_loader, test_loader, n_items = get_ml1m_loaders(
-        data_dir=args.data_dir,
-        max_seq_len=args.max_seq_len,
-        max_train_per_user=args.max_train_per_user,
-        batch_size=args.batch_size,
-        num_workers=args.num_workers,
-        synthetic=args.synthetic,
-        synthetic_n_users=args.synthetic_n_users,
-        synthetic_n_items=args.synthetic_n_items,
-    )
+    if args.data_source == "amazon":
+        data_dir = args.data_dir or "data/amazon"
+        train_loader, val_loader, test_loader, n_items = get_amazon_loaders(
+            data_dir=data_dir,
+            subset=args.amazon_subset,
+            max_seq_len=args.max_seq_len,
+            max_train_per_user=args.max_train_per_user,
+            batch_size=args.batch_size,
+            num_workers=args.num_workers,
+        )
+    else:
+        data_dir = args.data_dir or "data/ml1m"
+        train_loader, val_loader, test_loader, n_items = get_ml1m_loaders(
+            data_dir=data_dir,
+            max_seq_len=args.max_seq_len,
+            max_train_per_user=args.max_train_per_user,
+            batch_size=args.batch_size,
+            num_workers=args.num_workers,
+            synthetic=args.synthetic,
+            synthetic_n_users=args.synthetic_n_users,
+            synthetic_n_items=args.synthetic_n_items,
+        )
     print(f"  Items: {n_items}  |  Train batches: {len(train_loader)}")
 
     # ── Model ─────────────────────────────────────────────────────────────

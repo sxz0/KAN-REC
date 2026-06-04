@@ -78,7 +78,7 @@ def parse_args() -> argparse.Namespace:
                    help="Hidden dims for deep component (default: --hidden-dims value)")
 
     # Training
-    p.add_argument("--epochs", type=int, default=3)
+    p.add_argument("--epochs", type=int, default=10)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--weight-decay", type=float, default=1e-6)
     p.add_argument("--seed", type=int, default=42)
@@ -224,10 +224,28 @@ def main() -> None:
 
     # ── Training ──────────────────────────────────────────────────────────────
     print("\n[3/4] Training...")
+
+    # Compute class balance from training data for pos_weight
+    n_pos, n_neg = 0, 0
+    for _, _, y in train_loader:
+        n_pos += int(y.sum().item())
+        n_neg += int((1 - y).sum().item())
+    pos_weight = n_neg / max(n_pos, 1)
+    print(f"  CTR={n_pos/(n_pos+n_neg):.3%}  pos_weight={pos_weight:.1f}")
+
+    import torch.nn.functional as F
+
+    def weighted_bce(preds: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        eps = 1e-7
+        p = preds.clamp(eps, 1 - eps)
+        w = torch.where(labels > 0.5,
+                        labels.new_full(labels.shape, pos_weight),
+                        torch.ones_like(labels))
+        return F.binary_cross_entropy(p, labels, weight=w)
+
     optimizer = torch.optim.Adam(
         model.parameters(), lr=args.lr, weight_decay=args.weight_decay
     )
-    criterion = nn.BCELoss()
     best_val_auc = 0.0
     best_ckpt = save_dir / f"best_{run_name}.pt"
 
@@ -243,7 +261,7 @@ def main() -> None:
 
             optimizer.zero_grad()
             preds = model(cat_x, num_x)
-            loss = criterion(preds, labels)
+            loss = weighted_bce(preds, labels)
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             optimizer.step()

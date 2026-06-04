@@ -41,10 +41,19 @@ def summarise(runs: list[dict], metric: str) -> str:
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--save-dir", default="saved")
+    p.add_argument("--save-dir", default="saved",
+                   help="Root results directory. For ML-1M pass 'saved' (reads saved/{enc}/); "
+                        "for Amazon pass 'saved/amazon_beauty'.")
+    p.add_argument("--dataset-label", default=None,
+                   help="Label printed in the table header (e.g. 'ML-1M', 'Amazon Beauty')")
     args = p.parse_args()
 
-    results = load_results(Path(args.save_dir))
+    root = Path(args.save_dir)
+    # Support both flat layout (saved/{enc}/) and nested (saved/ml1m/{enc}/)
+    results = load_results(root)
+
+    dataset_label = args.dataset_label or root.name.replace("_", " ").title()
+    print(f"\nDataset: {dataset_label}")
 
     # Header
     col_w = 22
