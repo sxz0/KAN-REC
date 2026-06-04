@@ -212,9 +212,12 @@ def main() -> None:
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"  Parameters: {n_params:,}")
 
-    # Warm up KAN grids on first training batch
+    # Warm up KAN grids — use a small sample to avoid OOM in lstsq
+    # (KANLinear(624, 64) grid update needs O(N × 624²) memory; cap at 256 rows)
+    GRID_SAMPLE = 256
     first_num, first_cat, _ = next(iter(train_loader))
-    first_num, first_cat = first_num.to(device), first_cat.to(device)
+    first_num = first_num[:GRID_SAMPLE].to(device)
+    first_cat = first_cat[:GRID_SAMPLE].to(device)
     if args.encoder == "kan":
         model.numerical_encoder.update_grid(first_num)
         print("  KAN numerical encoder grid updated")

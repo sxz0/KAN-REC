@@ -40,7 +40,7 @@ Input
 
 ### Sequential Recommendation on MovieLens-1M
 
-TiSASRec with swappable time encoder · temporal leave-one-out split · 50 epochs · 3 seeds
+TiSASRec with swappable time encoder · temporal leave-one-out split · ratings ≥ 4 · 50 epochs · 3 seeds
 
 | Time Encoder | HR@5 | HR@10 | HR@20 | NDCG@10 | Latency | Params |
 |---|---|---|---|---|---|---|
@@ -49,10 +49,11 @@ TiSASRec with swappable time encoder · temporal leave-one-out split · 50 epoch
 | Bucket (TiSASRec) | 0.0526 ±0.0018 | 0.0939 ±0.0043 | 0.1623 ±0.0067 | 0.0454 ±0.0020 | 1.82 ms | 360k |
 | **KAN (ours)** | **0.0547 ±0.0024** | **0.0969 ±0.0028** | **0.1662 ±0.0064** | **0.0454 ±0.0013** | 2.47 ms | 344k |
 | SASRec (RecBole†) | — | 0.1475 ±0.0037 | — | 0.0676 ±0.0013 | — | 328k |
+| BERT4Rec (RecBole†) | — | 0.2092 ±0.0048 | — | 0.1067 ±0.0021 | — | 335k |
 
-† RecBole trains on all ratings (no rating-threshold filter) with full sliding-window data; not directly comparable but included as an upper-bound reference.
+† RecBole trains on all ratings (no rating-threshold filter) with full sliding-window training data; not directly comparable but included as an upper-bound reference.
 
-KAN matches the NDCG@10 of the bucket baseline while using 15k fewer parameters, and achieves the best HR across all cutoffs. Its variance across seeds is the tightest of all encoders.
+KAN matches the NDCG@10 of the bucket baseline while using 15k fewer parameters, achieves the best HR across all cutoffs, and has the tightest variance across seeds.
 
 ### KAN Time Encoder Hyperparameter Sensitivity
 
@@ -81,20 +82,32 @@ The mean curve is approximately flat because opposing dimensions cancel — the 
 
 ### CTR Prediction on Criteo (200k rows)
 
-DeepFM with swappable numerical encoder and deep component · 10 epochs · 3 seeds
+DeepFM with swappable numerical encoder and deep component · class-weighted BCE · 10 epochs · 3 seeds
 
-| Encoder | Deep | AUC | LogLoss |
+| Encoder | Deep | AUC |
+|---|---|---|
+| Raw (z-score) | MLP | **0.7096 ±0.0004** |
+| Raw (z-score) | KAN | 0.7090 ±0.0051 |
+| KAN | KAN | 0.6531 ±0.0085 |
+| KAN | MLP | 0.5410 ±0.0029 |
+
+The KAN interaction layer matches MLP quality when the input representation is comparable (raw+KAN ≈ raw+MLP). The KAN numerical encoder underperforms z-score normalisation on this 200k-row subsample — consistent with spline-based encoders needing sufficient data density per knot to learn stable mappings.
+
+### Sequential Recommendation on Amazon Beauty
+
+Amazon Beauty 5-core · 14,993 users · 12,086 items · mean sequence length 8.7 · 50 epochs · 3 seeds
+
+| Time Encoder | HR@10 | NDCG@10 | Latency |
 |---|---|---|---|
-| Raw (z-score) | MLP | 0.7085 ±0.0021 | — |
-| KAN | MLP | in progress | — |
-| Raw (z-score) | KAN | in progress | — |
-| KAN | KAN | in progress | — |
+| No time (SASRec) | 0.0273 ±0.0006 | 0.0133 ±0.0006 | 1.64 ms |
+| Sinusoidal | **0.0281 ±0.0035** | **0.0141 ±0.0018** | 1.66 ms |
+| Bucket (TiSASRec) | 0.0272 ±0.0007 | 0.0133 ±0.0002 | 1.68 ms |
+| KAN (ours) | 0.0250 ±0.0063 | 0.0120 ±0.0031 | 2.47 ms |
+| SASRec (RecBole†) | 0.0442 ±0.0028 | 0.0189 ±0.0010 | — |
 
-Full CTR results with class-weighted loss (pos_weight ≈ 32 for the 3% CTR subset) are running. The raw+MLP baseline is included to anchor the scale.
+† Same data-split caveat as ML-1M above.
 
-### Amazon Beauty (in progress)
-
-4 time encoders × 3 seeds on the Amazon Beauty 5-core dataset (14,993 users, 12,086 items, mean sequence length 8.7) are running. Results will be added when complete.
+Unlike ML-1M, temporal signals provide minimal benefit on Amazon Beauty: sequences are short (median length 6) and interactions are sparse, leaving little temporal structure to encode. KAN's higher variance across seeds reflects instability when the training signal is weak. This is consistent with learned encoders requiring sufficient temporal diversity to outperform fixed baselines.
 
 ---
 
