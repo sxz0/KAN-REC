@@ -1,0 +1,27 @@
+# Shared dataset/eval settings for ML-1M sequential baselines
+USER_ID_FIELD: user_id
+ITEM_ID_FIELD: item_id
+TIME_FIELD: timestamp
+load_col:
+    inter: [user_id, item_id, timestamp]
+min_user_inter_num: 5
+min_item_inter_num: 1
+
+eval_args:
+    split: {LS: 'valid_and_test'}
+    group_by: user
+    order: TO
+    mode: full
+
+MAX_ITEM_LIST_LENGTH: 20
+epochs: 50
+train_batch_size: 256
+eval_batch_size: 256
+learning_rate: 0.001
+weight_decay: 1e-6
+stopping_step: 10
+
+metrics: [Hit, NDCG]
+topk: [5, 10, 20]
+valid_metric: NDCG@10
+reproducibility: True

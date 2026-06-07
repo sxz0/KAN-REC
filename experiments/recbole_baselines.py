@@ -1,15 +1,11 @@
 """
-Phase 5a: Run RecBole sequential baselines (SASRec, BERT4Rec) on ML-1M.
-
-Results are saved to saved/recbole/{model}_seed{N}.json for aggregation
-with aggregate_results.py.
+Run RecBole sequential baselines on ML-1M or Amazon Beauty.
 
 Usage:
-    # Convert data first (once):
-    python src/data/recbole_converter.py
-
-    # Run baselines (3 seeds each):
-    python experiments/recbole_baselines.py --models sasrec bert4rec --seeds 42 123 456
+    python src/data/recbole_converter.py          # convert data once
+    python experiments/recbole_baselines.py \\
+        --models sasrec bert4rec gru4rec narm caser nextitnet core fearec lightsans \\
+        --seeds 42 123 456 --dataset ml1m
 """
 from __future__ import annotations
 
@@ -26,13 +22,22 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 # Suppress RecBole's verbose logging
 logging.getLogger("recbole").setLevel(logging.WARNING)
 
+_BASE = "experiments/configs/_base_ml1m.yaml"
+
 MODEL_CONFIGS = {
     "ml1m": {
-        "sasrec":   ("SASRec",   "experiments/configs/sasrec_ml1m.yaml"),
-        "bert4rec": ("BERT4Rec", "experiments/configs/bert4rec_ml1m.yaml"),
+        "sasrec":     ("SASRec",      "experiments/configs/sasrec_ml1m.yaml"),
+        "bert4rec":   ("BERT4Rec",    "experiments/configs/bert4rec_ml1m.yaml"),
+        "gru4rec":    ("GRU4Rec",     "experiments/configs/gru4rec_ml1m.yaml"),
+        "narm":       ("NARM",        "experiments/configs/narm_ml1m.yaml"),
+        "caser":      ("Caser",       "experiments/configs/caser_ml1m.yaml"),
+        "nextitnet":  ("NextItNet",   "experiments/configs/nextitnet_ml1m.yaml"),
+        "core":       ("CORE",        "experiments/configs/core_ml1m.yaml"),
+        "fearec":     ("FEARec",      "experiments/configs/fearec_ml1m.yaml"),
+        "lightsans":  ("LightSANs",   "experiments/configs/lightsans_ml1m.yaml"),
     },
     "amazon-beauty": {
-        "sasrec":   ("SASRec",   "experiments/configs/sasrec_amazon_beauty.yaml"),
+        "sasrec":     ("SASRec",      "experiments/configs/sasrec_amazon_beauty.yaml"),
     },
 }
 
@@ -46,10 +51,13 @@ def run_one(model_name: str, seed: int, data_path: str, save_dir: Path,
     model_class_name, config_file = MODEL_CONFIGS[dataset_key][model_name]
     recbole_dataset = "ml-1m" if dataset_key == "ml1m" else dataset_key
 
+    # _base_ml1m.yaml sets shared dataset/eval settings; model config overrides as needed
+    config_files = [_BASE, config_file] if dataset_key == "ml1m" else [config_file]
+
     config = Config(
         model=model_class_name,
         dataset=recbole_dataset,
-        config_file_list=[config_file],
+        config_file_list=config_files,
         config_dict={
             "data_path": data_path,
             "seed": seed,

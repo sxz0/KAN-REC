@@ -1,0 +1,8 @@
+embedding_size: 64
+dropout_prob: 0.4
+reg_weight: 1e-4
+nv: 4
+nh: 8
+loss_type: CE
+train_neg_sample_args:
+    distribution: none
