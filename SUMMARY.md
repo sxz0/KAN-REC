@@ -125,6 +125,17 @@ RecBole baselines train on **full** (563k). Our runs use cap=10 and cap=50 (cap=
 - cap=50 SASRec-none (0.1348) reaches **91% of RecBole SASRec** (0.1475); the remaining ~9% is BPR vs CE loss.
 - At `cap=50`, all four encoders converge closer together; **Sinusoidal** leads (HR@10 0.1390), while KAN (0.1314) and Bucket (0.1318) tie within noise. The KAN accuracy advantage is concentrated in the low-data regime (`cap=10`).
 
+**cap=50 CE full-softmax (seed 42, `saved/ml1m_cap50_ce/`):**
+
+| Time Encoder | HR@5 | HR@10 | HR@20 | NDCG@10 | Params | Latency |
+|---|---|---|---|---|---|---|
+| None (SASRec) | **0.1279** | 0.2004 | 0.3010 | **0.1064** | 343,424 | 7.00 ms |
+| Sinusoidal | 0.1265 | 0.2024 | 0.3048 | 0.1057 | 343,424 | 7.99 ms |
+| Bucket (TiSASRec) | 0.1265 | **0.2037** | **0.3051** | 0.1058 | 359,808 | 7.19 ms |
+| KAN (ours, `--grid-eps 0.0 --grid-update-every 10 --mono-reg 0.01`) | 0.1269 | 0.1994 | 0.3049 | 0.1044 | 344,064 | 10.25 ms |
+
+Switching from BPR (1 negative) to CE full-softmax lifts **every** encoder to ~0.199–0.204 HR@10 (+50–55%) and ~0.104–0.106 NDCG@10 (+60–69%), closing most of the gap to RecBole BERT4Rec (`0.2092` / `0.1067`) with 2.4× less training data. On this single seed, all four encoders tie closely on test (`±0.004` HR@10, `±0.002` NDCG@10); KAN matches the accuracy band with **25.6× fewer encoder parameters** than Bucket (640 vs 16,384), at higher latency (10.25 vs 7.19 ms). Seeds `123`/`456` are needed to separate real differences from variance.
+
 ### 4.2 ML-1M — external RecBole baselines (full training, 563k samples)
 
 3 seeds, mean ± std (NextItNet 2/3; CORE/FEARec/LightSANs running):
@@ -259,12 +270,12 @@ NDCG@10:
 - Statistical significance (Wilcoxon/paired t-test across seeds) for KAN-vs-Bucket at cap=10 and cap=50.
 - Data-efficiency curve: HR@10 vs training windows for all four encoders (shows KAN plateaus earliest).
 
-### Method improvements likely to raise results
-1. **CE full-softmax loss** in our TiSASRec (largest expected gain; closes the gap to NARM/BERT4Rec).
-2. **Monotonicity regulariser** on ψ(Δt) — `λ·ReLU(ψ(t+ε)−ψ(t))` — sharpens interpretability and helps sparse data.
-3. **Quantile-based grid init** instead of uniform — addresses Amazon Beauty (clusters knots where Δt is dense).
-4. **Periodic grid warm-restart** (every ~10 epochs) for larger-data regimes.
-5. **Multi-resolution spline** (fine grid on [0,2] + coarse on [0,10]) — counters grid=20 global overfitting.
+### Method improvements (status)
+1. **CE full-softmax loss** — **implemented** (`--loss ce` in `experiments/sequential_rec.py`); preliminary seed-42 `cap=50` KAN jumped from 0.1314 → **0.1994** HR@10. 4-encoder comparison running.
+2. **Filtered negative sampling** — **implemented** (`--filter-neg` for BPR mode).
+3. **Quantile-based grid init & periodic refresh** — **implemented** (`--grid-eps 0.0`, `--grid-update-every N` using valid causal non-padded `Δt` pairs).
+4. **Monotonicity regulariser** on ψ(Δt) — **implemented** (`--mono-reg` via `KANTimeEncoder.monotonicity_loss()`).
+5. **Multi-resolution spline** (fine grid on [0,2] + coarse on [0,10]) — not yet implemented.
 
 ### Experiments that would broaden the claim
 - Full Criteo (~1M+ rows) to fairly test the KAN numerical encoder.

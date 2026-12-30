@@ -94,6 +94,25 @@ With more training data all encoders converge; the fixed sinusoidal encoding ach
 the highest HR@10 at this scale. The KAN advantage is concentrated in the low-data
 regime. All differences are within noise at cap=50 (KAN vs bucket p≈0.90).
 
+#### Moderate-data regime — cap=50, CE full-softmax loss *(seed 42)*
+
+All four encoders trained with `--loss ce` (and KAN with `--grid-eps 0.0 --grid-update-every 10 --mono-reg 0.01`), 50 epochs, seed 42 (`saved/ml1m_cap50_ce/`):
+
+| Time Encoder | HR@5 | HR@10 | HR@20 | NDCG@10 | Params | Latency |
+|---|---|---|---|---|---|---|
+| No time (SASRec) | **0.1279** | 0.2004 | 0.3010 | **0.1064** | 343,424 | 7.00 ms |
+| Sinusoidal (fixed) | 0.1265 | 0.2024 | 0.3048 | 0.1057 | 343,424 | 7.99 ms |
+| Bucket (TiSASRec) | 0.1265 | **0.2037** | **0.3051** | 0.1058 | 359,808 | 7.19 ms |
+| KAN (ours) | 0.1269 | 0.1994 | 0.3049 | 0.1044 | 344,064 | 10.25 ms |
+
+Switching from BPR (1 negative) to CE full-softmax lifts **every** encoder from
+~0.131–0.139 to **~0.199–0.204 HR@10** (+50–55%) and ~0.062–0.066 to **~0.104–0.106 NDCG@10**
+(+60–69%), closing most of the gap to RecBole BERT4Rec using **2.4× less training data**.
+On this single seed, all four encoders are tightly clustered on test (`±0.004` HR@10,
+`±0.002` NDCG@10); KAN matches the accuracy band with **25.6× fewer encoder parameters**
+than Bucket (640 vs 16,384) at higher latency (10.25 vs 7.19 ms). Multi-seed runs (`123`,
+`456`) are still needed.
+
 #### External baselines (RecBole, full training ~563k samples, CE loss)
 
 | Model | HR@10 | NDCG@10 |
@@ -277,6 +296,12 @@ done
 python experiments/sequential_rec.py \
     --data-source ml1m --encoder kan \
     --epochs 50 --max-train-per-user 50
+
+# Moderate-data regime with CE full-softmax, quantile grid, and monotonicity regulariser:
+python experiments/sequential_rec.py \
+    --data-source ml1m --encoder kan --max-train-per-user 50 \
+    --loss ce --grid-eps 0.0 --grid-update-every 10 --mono-reg 0.01 \
+    --epochs 50 --seed 42 --save-dir saved/ml1m_cap50_ce
 
 # Symbolic extraction (infers model shape from checkpoint; supports --ckpt PATH):
 python experiments/symbolic_extraction.py

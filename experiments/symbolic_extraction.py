@@ -85,6 +85,10 @@ def main() -> None:
     p.add_argument("--n-layers", type=int, default=2)
     p.add_argument("--ffn-dim", type=int, default=256)
     p.add_argument("--n-points", type=int, default=500)
+    p.add_argument("--t-min", type=float, default=None,
+                   help="Lower bound for curve eval (default: max(log1p(1), active knot min))")
+    p.add_argument("--t-max", type=float, default=None,
+                   help="Upper bound for curve eval (default: active knot max)")
     args = p.parse_args()
 
     save_dir = Path(args.save_dir)
@@ -104,7 +108,19 @@ def main() -> None:
     model.load_state_dict(state)
     model.eval()
 
-    t_vals, y_mat = model.time_encoder.get_decay_curve(n_points=args.n_points)
+    # Evaluate strictly inside the valid observed B-spline support
+    order = model.time_encoder.spline.spline_order
+    knot_min = float(model.time_encoder.spline.grid[0, order].item())
+    knot_max = float(model.time_encoder.spline.grid[0, -(order + 1)].item())
+    min_valid = float(normalise_delta_t(np.array(0.0)))
+    t_min = args.t_min if args.t_min is not None else max(min_valid, knot_min)
+    t_max = args.t_max if args.t_max is not None else knot_max
+    print(f"Evaluating ψ(Δt) on valid support [{t_min:.3f}, {t_max:.3f}] "
+          f"(active knots: [{knot_min:.3f}, {knot_max:.3f}])")
+
+    t_vals, y_mat = model.time_encoder.get_decay_curve(
+        n_points=args.n_points, t_min=t_min, t_max=t_max
+    )
     y_mean = y_mat.mean(axis=1)   # (n_points,) — mean over embed dims
 
     # ── Fit candidates ────────────────────────────────────────────────────────

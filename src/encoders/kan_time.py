@@ -73,11 +73,18 @@ class KANTimeEncoder(nn.Module):
         """
         Soft penalty encouraging ψ(Δt) to be monotonically non-increasing:
             mean(ReLU(ψ(t_{i+1}) - ψ(t_i)))
+
+        Evaluated strictly over the active B-spline knot support (interior knots)
+        so out-of-support regions (e.g. Δt < log(2) ≈ 0.693 for eps=1.0) are not
+        artificially distorted.
         """
         device = next(self.spline.parameters()).device
-        t_vals = torch.linspace(
-            self.grid_range[0], self.grid_range[1], n_points, device=device
-        )
+        order = self.spline.spline_order
+        t_min = float(self.spline.grid[0, order].item())
+        t_max = float(self.spline.grid[0, -(order + 1)].item())
+        if t_max <= t_min:
+            t_min, t_max = self.grid_range
+        t_vals = torch.linspace(t_min, t_max, n_points, device=device)
         y_vals = self.spline(t_vals.unsqueeze(1))  # (n_points, embed_dim)
         diffs = y_vals[1:] - y_vals[:-1]
         return F.relu(diffs).mean()
