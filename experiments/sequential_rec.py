@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from src.baselines.time_buckets import BucketTimeEncoder
 from src.baselines.time_null import NullTimeEncoder
 from src.baselines.time_sinusoidal import SinusoidalTimeEncoder
-from src.data.ml1m import get_ml1m_loaders
+from src.data.ml1m import get_ml1m_loaders, pairwise_delta_t_from_ts
 from src.data.amazon import get_amazon_loaders
 from src.encoders.kan_time import KANTimeEncoder
 from src.models.tisasrec_kan import TiSASRec
@@ -127,6 +127,12 @@ def ndcg_at_k(scores: torch.Tensor, labels: torch.Tensor, k: int) -> float:
     return dcg.mean().item()
 
 
+def _to_delta_t(ts_or_dt: torch.Tensor, device) -> torch.Tensor:
+    """Convert (B, L) timestamps to (B, L, L) Δt on device, or pass through precomputed Δt."""
+    t = ts_or_dt.to(device, non_blocking=True)
+    return pairwise_delta_t_from_ts(t) if t.ndim == 2 else t
+
+
 @torch.no_grad()
 def evaluate(
     model: TiSASRec,
@@ -143,9 +149,9 @@ def evaluate(
     all_items = torch.arange(1, n_items + 1, device=device)  # (n_items,)
 
     for item_seq, delta_t, labels in loader:
-        item_seq = item_seq.to(device)
-        delta_t  = delta_t.to(device)
-        labels   = labels.to(device)
+        item_seq = item_seq.to(device, non_blocking=True)
+        delta_t  = _to_delta_t(delta_t, device)
+        labels   = labels.to(device, non_blocking=True)
         batch_n  = labels.size(0)
 
         scores = model.predict(item_seq, delta_t, all_items)  # (B, n_items)
@@ -171,7 +177,8 @@ def measure_latency(model, loader, device, n_batches: int = 50) -> float:
     for i, (item_seq, delta_t, _) in enumerate(loader):
         if i >= n_batches:
             break
-        item_seq, delta_t = item_seq.to(device), delta_t.to(device)
+        item_seq = item_seq.to(device, non_blocking=True)
+        delta_t  = _to_delta_t(delta_t, device)
         if use_cuda:
             torch.cuda.synchronize()
         t0 = time.perf_counter()
@@ -275,6 +282,7 @@ def main() -> None:
             max_train_per_user=args.max_train_per_user,
             batch_size=args.batch_size,
             num_workers=args.num_workers,
+            pairwise_on_cpu=False,
         )
     else:
         data_dir = args.data_dir or "data/ml1m"
@@ -287,6 +295,7 @@ def main() -> None:
             synthetic=args.synthetic,
             synthetic_n_users=args.synthetic_n_users,
             synthetic_n_items=args.synthetic_n_items,
+            pairwise_on_cpu=False,
         )
     print(f"  Items: {n_items}  |  Train batches: {len(train_loader)}")
 
@@ -310,7 +319,7 @@ def main() -> None:
     # Warm up KAN grid on valid causal non-padded delta_t pairs only
     if args.encoder == "kan":
         first_seq, first_dt, _ = next(iter(train_loader))
-        dt_for_grid = _valid_causal_delta_t(first_seq.to(device), first_dt.to(device))
+        dt_for_grid = _valid_causal_delta_t(first_seq.to(device), _to_delta_t(first_dt, device))
         model.time_encoder.update_grid(dt_for_grid)
         print(f"  KAN time grid updated on {dt_for_grid.numel():,} valid causal Δt pairs (grid_eps={args.grid_eps})")
 
@@ -329,14 +338,14 @@ def main() -> None:
 
         if args.encoder == "kan" and args.grid_update_every > 0 and epoch > 1 and (epoch - 1) % args.grid_update_every == 0:
             g_seq, g_dt, _ = next(iter(train_loader))
-            dt_for_grid = _valid_causal_delta_t(g_seq.to(device), g_dt.to(device))
+            dt_for_grid = _valid_causal_delta_t(g_seq.to(device), _to_delta_t(g_dt, device))
             model.time_encoder.update_grid(dt_for_grid)
             print(f"    KAN grid refreshed at epoch {epoch} ({dt_for_grid.numel():,} valid Δt pairs)")
 
         for step, (item_seq, delta_t, labels) in enumerate(train_loader):
-            item_seq = item_seq.to(device)
-            delta_t  = delta_t.to(device)
-            labels   = labels.to(device)       # (B,) positive item ids (1-indexed)
+            item_seq = item_seq.to(device, non_blocking=True)
+            delta_t  = _to_delta_t(delta_t, device)
+            labels   = labels.to(device, non_blocking=True)       # (B,) positive item ids (1-indexed)
 
             optimizer.zero_grad()
 

@@ -54,15 +54,18 @@ class TimeAwareSelfAttention(nn.Module):
         Q = self.W_Q(x)              # (B, L, d)
         K = self.W_K(x)              # (B, L, d)
         V = self.W_V(x)              # (B, L, d)
-        TQ = self.W_TQ(time_emb)    # (B, L, L, d)
-        TK = self.W_TK(time_emb)    # (B, L, L, d)
 
         # Content–content: (B, L, L)
-        attn = torch.einsum("bid,bjd->bij", Q, K)
-        # Content–time (Q_i · TK_{i,j}): (B, L, L)
-        attn += torch.einsum("bid,bijd->bij", Q, TK)
-        # Time–content (TQ_{i,j} · K_j): (B, L, L)
-        attn += torch.einsum("bijd,bjd->bij", TQ, K)
+        attn = torch.bmm(Q, K.transpose(1, 2))
+
+        if time_emb is not None:
+            # Exact algebraic rewrite (20× smaller matmuls, no TQ/TK (B,L,L,d) tensors):
+            #   Q_i · (W_TK T_{ij}) = (Q_i @ W_TK) · T_{ij}
+            #   (W_TQ T_{ij}) · K_j = T_{ij} · (K_j @ W_TQ)
+            Q_t = F.linear(Q, self.W_TK.weight.t())  # (B, L, d)
+            K_t = F.linear(K, self.W_TQ.weight.t())  # (B, L, d)
+            attn = attn + torch.einsum("bid,bijd->bij", Q_t, time_emb)
+            attn = attn + torch.einsum("bjd,bijd->bij", K_t, time_emb)
         attn = attn / self.scale
 
         # Causal masking — mask future positions

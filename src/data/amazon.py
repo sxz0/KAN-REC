@@ -113,14 +113,19 @@ def get_amazon_loaders(
     min_rating: float = 4.0,
     min_interactions: int = 5,
     max_train_per_user: int = 10,
+    pairwise_on_cpu: bool = True,
 ) -> tuple[DataLoader, DataLoader, DataLoader, int]:
     """Returns (train_loader, val_loader, test_loader, n_items)."""
+    import torch
     user_data, n_items = load_amazon(data_dir, subset, min_rating, min_interactions)
-    train_ds, val_ds, test_ds = make_splits(user_data, max_seq_len, max_train_per_user)
+    train_ds, val_ds, test_ds = make_splits(
+        user_data, max_seq_len, max_train_per_user, pairwise_on_cpu=pairwise_on_cpu
+    )
+    pin = torch.cuda.is_available()
 
     def make_loader(ds, shuffle):
         return DataLoader(ds, batch_size=batch_size, shuffle=shuffle,
-                          num_workers=num_workers, pin_memory=False)
+                          num_workers=num_workers, pin_memory=pin)
 
     return (
         make_loader(train_ds, shuffle=True),

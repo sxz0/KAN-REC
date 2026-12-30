@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from src.data.ml1m import get_ml1m_loaders
 from src.encoders.kan_time import KANTimeEncoder
 from src.models.tisasrec_kan import TiSASRec
-from experiments.sequential_rec import evaluate, measure_latency
+from experiments.sequential_rec import _to_delta_t, evaluate, measure_latency
 
 
 def train_and_eval(
@@ -45,6 +45,7 @@ def train_and_eval(
         synthetic=args.synthetic,
         synthetic_n_users=args.synthetic_n_users,
         synthetic_n_items=args.synthetic_n_items,
+        pairwise_on_cpu=False,
     )
 
     enc = KANTimeEncoder(
@@ -65,18 +66,18 @@ def train_and_eval(
 
     # Grid warm-up
     _, first_dt, _ = next(iter(train_loader))
-    model.time_encoder.update_grid(first_dt.to(device))
+    model.time_encoder.update_grid(_to_delta_t(first_dt, device))
 
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    best_ndcg10, best_state = 0.0, None
+    best_ndcg10, best_state = -1.0, None
 
     for epoch in range(1, args.epochs + 1):
         model.train()
         for item_seq, delta_t, labels in train_loader:
-            item_seq = item_seq.to(device)
-            delta_t  = delta_t.to(device)
-            labels   = labels.to(device)
+            item_seq = item_seq.to(device, non_blocking=True)
+            delta_t  = _to_delta_t(delta_t, device)
+            labels   = labels.to(device, non_blocking=True)
             neg_ids  = torch.randint(1, n_items + 1, labels.shape, device=device)
 
             optimizer.zero_grad()

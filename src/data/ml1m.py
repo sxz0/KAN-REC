@@ -31,14 +31,23 @@ def normalise_delta_t(gap_seconds: np.ndarray, eps: float = 1.0) -> np.ndarray:
     return np.log1p(gap_seconds / 3600.0 + eps)
 
 
+def pairwise_delta_t_from_ts(ts: torch.Tensor, eps: float = 1.0) -> torch.Tensor:
+    """Compute (B, L, L) log-normalised pairwise Δt from (B, L) timestamps (runs fast on CUDA)."""
+    gap_seconds = torch.abs(ts.unsqueeze(2) - ts.unsqueeze(1))
+    return torch.log1p(gap_seconds / 3600.0 + eps).float()
+
+
 # ── Dataset ───────────────────────────────────────────────────────────────────
 
 class SequenceDataset(Dataset):
     """
-    Each item is a (item_seq, delta_t_pairwise, label) triple:
-        item_seq:          (max_seq_len,)   int64  — padded on the LEFT with 0
-        delta_t_pairwise:  (max_seq_len, max_seq_len) float32  — log-normalised Δt
-        label:             ()              int64  — target item id
+    Pre-pads all sequences once at init.
+
+    When pairwise_on_cpu=True (default, backwards compatible):
+        returns (item_seq (L,), delta_t_pairwise (L, L), label ())
+    When pairwise_on_cpu=False (fast GPU path):
+        returns (item_seq (L,), ts_seq (L,), label ())
+        — caller converts ts_seq batch to (B, L, L) on GPU via pairwise_delta_t_from_ts().
     """
 
     def __init__(
@@ -47,49 +56,46 @@ class SequenceDataset(Dataset):
         timestamps: list[list[float]],
         labels: list[int],
         max_seq_len: int,
+        pairwise_on_cpu: bool = True,
     ):
-        self.sequences = sequences
-        self.timestamps = timestamps
-        self.labels = labels
         self.max_seq_len = max_seq_len
+        self.pairwise_on_cpu = pairwise_on_cpu
+
+        n = len(labels)
+        L = max_seq_len
+        item_arr = np.zeros((n, L), dtype=np.int64)
+        ts_arr = np.zeros((n, L), dtype=np.float64)
+
+        for idx in range(n):
+            seq = sequences[idx]
+            if len(seq) >= L:
+                item_arr[idx] = seq[-L:]
+            elif seq:
+                item_arr[idx, L - len(seq):] = seq
+
+            ts = timestamps[idx]
+            if len(ts) >= L:
+                ts_arr[idx] = ts[-L:]
+            elif ts:
+                pad_val = ts[0]
+                ts_arr[idx, :L - len(ts)] = pad_val
+                ts_arr[idx, L - len(ts):] = ts
+
+        self.item_seqs = torch.from_numpy(item_arr)
+        self.ts_seqs = torch.from_numpy(ts_arr)
+        self.labels_t = torch.tensor(labels, dtype=torch.long)
 
     def __len__(self) -> int:
-        return len(self.labels)
-
-    def _pad_seq(self, seq: list[int]) -> np.ndarray:
-        L = self.max_seq_len
-        padded = np.zeros(L, dtype=np.int64)
-        if len(seq) >= L:
-            padded[:] = seq[-L:]
-        else:
-            padded[L - len(seq):] = seq
-        return padded
-
-    def _pairwise_delta_t(self, ts: list[float]) -> np.ndarray:
-        """Build (L, L) matrix of log-normalised time gaps between all pairs."""
-        L = self.max_seq_len
-        # Pad timestamps with the first timestamp (left-padding with 0-gap)
-        if len(ts) >= L:
-            ts_arr = np.array(ts[-L:], dtype=np.float64)
-        else:
-            pad_val = ts[0] if ts else 0.0
-            ts_arr = np.full(L, pad_val, dtype=np.float64)
-            ts_arr[L - len(ts):] = ts
-
-        # Δt[i,j] = |ts[j] - ts[i]| in seconds (use abs so it's always ≥ 0)
-        diff = ts_arr[:, None] - ts_arr[None, :]  # (L, L)
-        gap_seconds = np.abs(diff)
-        return normalise_delta_t(gap_seconds).astype(np.float32)
+        return self.labels_t.size(0)
 
     def __getitem__(self, idx: int):
-        item_seq = self._pad_seq(self.sequences[idx])
-        delta_t = self._pairwise_delta_t(self.timestamps[idx])
-        label = self.labels[idx]
-        return (
-            torch.from_numpy(item_seq),
-            torch.from_numpy(delta_t),
-            torch.tensor(label, dtype=torch.long),
-        )
+        if not self.pairwise_on_cpu:
+            return self.item_seqs[idx], self.ts_seqs[idx], self.labels_t[idx]
+
+        ts = self.ts_seqs[idx]
+        gap_seconds = torch.abs(ts.unsqueeze(1) - ts.unsqueeze(0))
+        delta_t = torch.log1p(gap_seconds / 3600.0 + 1.0).float()
+        return self.item_seqs[idx], delta_t, self.labels_t[idx]
 
 
 # ── Preprocessor ─────────────────────────────────────────────────────────────
@@ -145,6 +151,7 @@ def make_splits(
     user_data: dict,
     max_seq_len: int,
     max_train_per_user: int = 0,
+    pairwise_on_cpu: bool = True,
 ) -> tuple[SequenceDataset, SequenceDataset, SequenceDataset]:
     """
     Temporal leave-one-out split.
@@ -189,9 +196,9 @@ def make_splits(
             train_labels.append(items[end])
 
     return (
-        SequenceDataset(train_seqs, train_ts, train_labels, max_seq_len),
-        SequenceDataset(val_seqs,   val_ts,   val_labels,   max_seq_len),
-        SequenceDataset(test_seqs,  test_ts,  test_labels,  max_seq_len),
+        SequenceDataset(train_seqs, train_ts, train_labels, max_seq_len, pairwise_on_cpu=pairwise_on_cpu),
+        SequenceDataset(val_seqs,   val_ts,   val_labels,   max_seq_len, pairwise_on_cpu=pairwise_on_cpu),
+        SequenceDataset(test_seqs,  test_ts,  test_labels,  max_seq_len, pairwise_on_cpu=pairwise_on_cpu),
     )
 
 
@@ -207,6 +214,7 @@ def get_ml1m_loaders(
     synthetic_n_users: int = 500,
     synthetic_n_items: int = 200,
     synthetic_seq_len: int = 20,
+    pairwise_on_cpu: bool = True,
 ) -> tuple[DataLoader, DataLoader, DataLoader, int]:
     """
     Returns (train_loader, val_loader, test_loader, n_items).
@@ -221,7 +229,10 @@ def get_ml1m_loaders(
     else:
         user_data, n_items = load_ml1m(data_dir, min_rating, min_interactions)
 
-    train_ds, val_ds, test_ds = make_splits(user_data, max_seq_len, max_train_per_user)
+    train_ds, val_ds, test_ds = make_splits(
+        user_data, max_seq_len, max_train_per_user, pairwise_on_cpu=pairwise_on_cpu
+    )
+    pin = torch.cuda.is_available()
 
     def make_loader(ds, shuffle):
         return DataLoader(
@@ -229,7 +240,7 @@ def get_ml1m_loaders(
             batch_size=batch_size,
             shuffle=shuffle,
             num_workers=num_workers,
-            pin_memory=False,
+            pin_memory=pin,
         )
 
     return (
