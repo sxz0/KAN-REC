@@ -66,10 +66,16 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--spline-order", type=int, default=3)
     p.add_argument("--grid-eps", type=float, default=0.02,
                    help="KAN grid blend: 0.0=pure quantile, 1.0=pure uniform")
+    p.add_argument("--grid-warmup-batches", type=int, default=4,
+                   help="Number of batches used for initial KAN knot warm-up")
     p.add_argument("--grid-update-every", type=int, default=0,
                    help="Refresh KAN grid every N epochs (0=warm-up before epoch 1 only)")
     p.add_argument("--mono-reg", type=float, default=0.0,
-                   help="Weight for KAN monotonicity penalty (0=disabled)")
+                   help="Weight for KAN decreasing-only monotonicity penalty (0=disabled)")
+    p.add_argument("--smooth-reg", type=float, default=0.0,
+                   help="Weight for KAN curvature smoothness penalty (preserves inc & dec dims)")
+    p.add_argument("--time-bias", action="store_true",
+                   help="Add learnable scalar KAN temporal attention bias b(Δt) (10 extra params)")
     p.add_argument("--n-buckets", type=int, default=256)
 
     # Model
@@ -152,9 +158,10 @@ def evaluate(
         item_seq = item_seq.to(device, non_blocking=True)
         delta_t  = _to_delta_t(delta_t, device)
         labels   = labels.to(device, non_blocking=True)
+        pad_mask = item_seq == 0
         batch_n  = labels.size(0)
 
-        scores = model.predict(item_seq, delta_t, all_items)  # (B, n_items)
+        scores = model.predict(item_seq, delta_t, all_items, pad_mask=pad_mask)  # (B, n_items)
         # Zero out the score for padding item 0 — it's not in `all_items` range
         # but shift: all_items is 1-indexed, scores[:,0] is item 1 — correct.
 
@@ -238,6 +245,7 @@ def build_time_encoder(args, embed_dim: int) -> nn.Module:
             grid_size=args.grid_size,
             spline_order=args.spline_order,
             grid_eps=args.grid_eps,
+            use_bias=args.time_bias,
         )
     elif args.encoder == "sinusoidal":
         return SinusoidalTimeEncoder(embed_dim=embed_dim)
@@ -316,12 +324,19 @@ def main() -> None:
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"  Parameters: {n_params:,}")
 
-    # Warm up KAN grid on valid causal non-padded delta_t pairs only
+    # Warm up KAN grid on valid causal non-padded delta_t pairs (multi-batch)
     if args.encoder == "kan":
-        first_seq, first_dt, _ = next(iter(train_loader))
-        dt_for_grid = _valid_causal_delta_t(first_seq.to(device), _to_delta_t(first_dt, device))
+        dt_chunks = []
+        for bi, (w_seq, w_dt, _) in enumerate(train_loader):
+            if bi >= max(1, args.grid_warmup_batches):
+                break
+            dt_chunks.append(_valid_causal_delta_t(w_seq.to(device), _to_delta_t(w_dt, device)))
+        dt_for_grid = torch.cat(dt_chunks, dim=0)
         model.time_encoder.update_grid(dt_for_grid)
-        print(f"  KAN time grid updated on {dt_for_grid.numel():,} valid causal Δt pairs (grid_eps={args.grid_eps})")
+        print(
+            f"  KAN time grid updated on {dt_for_grid.numel():,} valid causal Δt pairs "
+            f"({len(dt_chunks)} batches, grid_eps={args.grid_eps}, time_bias={args.time_bias})"
+        )
 
     # ── Training ──────────────────────────────────────────────────────────
     print(f"\n[3/4] Training (loss={args.loss})...")
@@ -346,11 +361,12 @@ def main() -> None:
             item_seq = item_seq.to(device, non_blocking=True)
             delta_t  = _to_delta_t(delta_t, device)
             labels   = labels.to(device, non_blocking=True)       # (B,) positive item ids (1-indexed)
+            pad_mask = item_seq == 0
 
             optimizer.zero_grad()
 
             # Sequence representation from last position
-            h = model(item_seq, delta_t)[:, -1, :]  # (B, d)
+            h = model(item_seq, delta_t, pad_mask=pad_mask)[:, -1, :]  # (B, d)
 
             if args.loss == "ce":
                 # Full-softmax cross-entropy over items 1..n_items
@@ -367,6 +383,8 @@ def main() -> None:
 
             if args.encoder == "kan" and args.mono_reg > 0.0:
                 loss = loss + args.mono_reg * model.time_encoder.monotonicity_loss()
+            if args.encoder == "kan" and args.smooth_reg > 0.0:
+                loss = loss + args.smooth_reg * model.time_encoder.smoothness_loss()
 
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 5.0)
@@ -407,8 +425,11 @@ def main() -> None:
         "loss": args.loss,
         "filter_neg": args.filter_neg,
         "grid_eps": args.grid_eps,
+        "grid_warmup_batches": args.grid_warmup_batches,
         "grid_update_every": args.grid_update_every,
         "mono_reg": args.mono_reg,
+        "smooth_reg": args.smooth_reg,
+        "time_bias": args.time_bias,
         "seed": args.seed,
         "n_params": n_params,
         "latency_ms": latency_ms,

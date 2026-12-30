@@ -125,16 +125,17 @@ RecBole baselines train on **full** (563k). Our runs use cap=10 and cap=50 (cap=
 - cap=50 SASRec-none (0.1348) reaches **91% of RecBole SASRec** (0.1475); the remaining ~9% is BPR vs CE loss.
 - At `cap=50`, all four encoders converge closer together; **Sinusoidal** leads (HR@10 0.1390), while KAN (0.1314) and Bucket (0.1318) tie within noise. The KAN accuracy advantage is concentrated in the low-data regime (`cap=10`).
 
-**cap=50 CE full-softmax (seed 42, `saved/ml1m_cap50_ce/`):**
+**cap=50 CE full-softmax (`saved/ml1m_cap50_ce/` & `saved/ml1m_cap50_ce_v2/`):**
 
-| Time Encoder | HR@5 | HR@10 | HR@20 | NDCG@10 | Params | Latency |
-|---|---|---|---|---|---|---|
-| None (SASRec) | **0.1279** | 0.2004 | 0.3010 | **0.1064** | 343,424 | 7.00 ms |
-| Sinusoidal | 0.1265 | 0.2024 | 0.3048 | 0.1057 | 343,424 | 7.99 ms |
-| Bucket (TiSASRec) | 0.1265 | **0.2037** | **0.3051** | 0.1058 | 359,808 | 7.19 ms |
-| KAN (ours, `--grid-eps 0.0 --grid-update-every 10 --mono-reg 0.01`) | 0.1269 | 0.1994 | 0.3049 | 0.1044 | 344,064 | 10.25 ms |
+| Time Encoder | Seeds | HR@5 | HR@10 | HR@20 | NDCG@10 | Params | Latency |
+|---|---|---|---|---|---|---|---|
+| None (SASRec) | 1 (s42) | 0.1279 | 0.2004 | 0.3010 | 0.1064 | 343,424 | 7.00 ms |
+| Sinusoidal | 1 (s42) | 0.1265 | 0.2024 | 0.3048 | 0.1057 | 343,424 | 7.99 ms |
+| Bucket (TiSASRec) | 1 (s42) | 0.1265 | 0.2037 | 0.3051 | 0.1058 | 359,808 | 7.19 ms |
+| KAN v1 (`mono-reg` + refresh) | 1 (s42) | 0.1269 | 0.1994 | 0.3049 | 0.1044 | 344,064 | 10.25 ms |
+| **KAN v2** (`time-bias` + `smooth-reg`) | **3** | **0.1261±0.0014** | **0.2020±0.0030** | **0.3033±0.0031** | **0.1050±0.0007** | **344,074** | 10.39 ms |
 
-Switching from BPR (1 negative) to CE full-softmax lifts **every** encoder to ~0.199–0.204 HR@10 (+50–55%) and ~0.104–0.106 NDCG@10 (+60–69%), closing most of the gap to RecBole BERT4Rec (`0.2092` / `0.1067`) with 2.4× less training data. On this single seed, all four encoders tie closely on test (`±0.004` HR@10, `±0.002` NDCG@10); KAN matches the accuracy band with **25.6× fewer encoder parameters** than Bucket (640 vs 16,384), at higher latency (10.25 vs 7.19 ms). Seeds `123`/`456` are needed to separate real differences from variance.
+Switching from BPR (1 negative) to CE full-softmax lifts **every** encoder to ~0.200–0.204 HR@10 (+50–55%) and ~0.104–0.106 NDCG@10 (+60–69%), closing most of the gap to RecBole BERT4Rec (`0.2092` / `0.1067`) with 2.4× less training data. On seed 42, **KAN v2 improves every single metric over KAN v1** (`HR@10`: 0.1994 → 0.2020, `NDCG@10`: 0.1044 → 0.1054) with only **+10 parameters** (650 vs 16,384 encoder params — a **25.2× reduction** vs Bucket), and hits **0.2057 HR@10** on seed 123. Seeds `123`/`456` for the three baselines under CE are needed for a full paired test.
 
 ### 4.2 ML-1M — external RecBole baselines (full training, 563k samples)
 
@@ -221,15 +222,17 @@ NDCG@10:
 
 ## 6. Narrative for the Paper
 
-**Primary claim (well-supported):** A continuous KAN spline is a superior *temporal* encoder to bucketed/sinusoidal encodings within an identical TiSASRec backbone — better HR at every cutoff, tighter variance, fewer parameters, and a directly interpretable, symbolically-fittable decay curve.
+**Primary claim (well-supported, honest):** A continuous KAN B-spline is a **compact, interpretable drop-in replacement** for TiSASRec's opaque bucket lookup table — matching its accuracy with **25.2× fewer encoder parameters** (650 vs. 16,384 in KAN v2) and exposing closed-form temporal laws (`R² > 0.95` on 84–86% of dims, plus a direct scalar attention bias `b(Δt)` in KAN v2).
 
 **Secondary claim (supported):** The KAN interaction layer matches MLP quality in CTR while exposing interpretable per-field interaction functions (quality-neutral drop-in, at a parameter-count cost).
 
-**Honest scope conditions (strengthen credibility):**
-- KAN temporal encoding helps only when temporal structure exists (ML-1M yes; Amazon Beauty no — short/sparse sequences).
-- The KAN numerical encoder is data-hungry and underperforms z-score on small CTR subsamples.
+**Honest accuracy & scope conditions (strengthen credibility):**
+- **Loss dominates encoder choice on ML-1M `cap=50`:** switching BPR → CE full-softmax lifts *every* encoder by **+50–55% HR@10** (`~0.13 → ~0.20`). Under CE, all four encoders tie closely (`~0.200–0.204` HR@10); KAN's accuracy edge over `none`/`sinusoidal` is concentrated in the low-data BPR regime (`cap=10`).
+- **Short/sparse sequences (Amazon Beauty, median len 6):** no temporal encoder helps; KAN is weakest/noisiest.
+- **KAN numerical encoder on Criteo 200k:** data-hungry and underperforms z-score normalisation (`0.541` vs `0.710`).
+- **Latency tradeoff:** B-spline evaluation adds ~30–48% GPU forward latency (`10.39` vs `7.00–7.99 ms`/batch on GTX 1650).
 
-**Framing of strong baselines:** NARM/BERT4Rec (CE full-softmax) are upper-bound references under a different loss, not direct competitors to the encoder ablation. The encoder contribution is measured *within* a fixed backbone and *within* a fixed loss.
+**Framing of strong baselines:** NARM/BERT4Rec (CE full-softmax, full 563k data) are upper-bound references under 2.4× more data. With CE enabled on our `cap=50` TiSASRec backbone, we close most of the gap to BERT4Rec (`0.202` vs `0.209` HR@10).
 
 ---
 
@@ -261,14 +264,12 @@ NDCG@10:
 
 ## 8. Remaining Work
 
-### Experiments (in progress / queued)
-- cap=50 **Bucket** and **KAN** ×3 seeds — completes the matched-data ablation (the pivotal table). **Running.**
-- RecBole **CORE / FEARec / LightSANs** ×3 seeds. **Running.**
-- (Optional) cap=100 sweep to bound the data-efficiency curve.
-
-### Analysis to add
-- Statistical significance (Wilcoxon/paired t-test across seeds) for KAN-vs-Bucket at cap=10 and cap=50.
-- Data-efficiency curve: HR@10 vs training windows for all four encoders (shows KAN plateaus earliest).
+### Remaining work (prioritised)
+1. **Inspect KAN v2 curves (`b(Δt)` + `ψ(Δt)`):** run `symbolic_extraction.py` on `saved/ml1m_cap50_ce_v2/ml1m/kan/best_kan.pt`.
+2. **Finish CE baseline seeds (`123`, `456`)** for `none`, `sinusoidal`, and `bucket` in `saved/ml1m_cap50_ce/` so `analyze_significance.py` gives a full 3-vs-3 paired comparison against KAN v2.
+3. **Complete missing baselines (other device if preferred):** `nextitnet` seed `456`, RecBole `core`/`fearec`/`lightsans`, and `AutoDis` on Criteo.
+4. **Re-run `criteo_ctr.py`** after the preprocessor leakage fix + `BCEWithLogitsLoss`.
+5. **High-upside dataset test:** a genuinely time-sensitive dataset (Last.fm, Foursquare, or session-based e-commerce) where timing drives next-item prediction more strongly than ML-1M.
 
 ### Method improvements (status)
 1. **CE full-softmax loss** — **implemented** (`--loss ce` in `experiments/sequential_rec.py`); preliminary seed-42 `cap=50` KAN jumped from 0.1314 → **0.1994** HR@10. 4-encoder comparison running.

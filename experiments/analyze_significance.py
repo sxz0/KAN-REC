@@ -34,6 +34,11 @@ CAPS = {
     "cap10": "saved/{enc}",
     "cap50": "saved/ml1m_cap50/ml1m/{enc}",
     "cap50_ce": "saved/ml1m_cap50_ce/ml1m/{enc}",
+    "cap50_ce_v2": "saved/ml1m_cap50_ce_v2/ml1m/{enc}",
+}
+# When a cap only contains KAN (e.g. cap50_ce_v2), fall back to baselines from this cap
+BASELINE_FALLBACK = {
+    "cap50_ce_v2": "saved/ml1m_cap50_ce/ml1m/{enc}",
 }
 ENCODERS = ["none", "sinusoidal", "bucket", "kan"]
 
@@ -71,13 +76,20 @@ def main() -> None:
     print("=" * 78)
 
     for cap_name, cap_glob in CAPS.items():
-        data = {enc: load_per_seed(enc, cap_glob) for enc in ENCODERS}
+        fallback_glob = BASELINE_FALLBACK.get(cap_name)
+        data = {
+            enc: load_per_seed(enc, cap_glob) or (
+                load_per_seed(enc, fallback_glob) if fallback_glob and enc != "kan" else {}
+            )
+            for enc in ENCODERS
+        }
         kan = data["kan"]
         if not kan:
             print(f"\n[{cap_name}] KAN results not available yet — skipping.")
             continue
 
-        print(f"\n[{cap_name}]  KAN vs each baseline")
+        note = " (baselines from cap50_ce)" if fallback_glob else ""
+        print(f"\n[{cap_name}]  KAN vs each baseline{note}")
         print(f"  {'Baseline':<12} {'Metric':<9} {'mean Δ':>9} {'±std':>8} "
               f"{'seeds won':>10} {'t-test p':>9}")
         print("  " + "-" * 62)
@@ -99,7 +111,7 @@ def main() -> None:
     print("\n" + "=" * 78)
     print("  DATA EFFICIENCY  (HR@10 by training-volume cap)")
     print("=" * 78)
-    samples = {"cap10": "60k", "cap50": "234k", "cap50_ce": "234k CE"}
+    samples = {"cap10": "60k", "cap50": "234k", "cap50_ce": "234k CE", "cap50_ce_v2": "234k CE v2"}
     header = f"  {'Encoder':<12}" + "".join(f"{c+' ('+samples[c]+')':>16}" for c in CAPS)
     print(header)
     print("  " + "-" * (len(header) - 2))

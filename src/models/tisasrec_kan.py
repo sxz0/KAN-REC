@@ -47,7 +47,8 @@ class TimeAwareSelfAttention(nn.Module):
         self,
         x: torch.Tensor,            # (B, L, d)
         time_emb: torch.Tensor,     # (B, L, L, d)  T[b,i,j] = ψ(Δt[b,i,j])
-        causal_mask: torch.Tensor,  # (1, L, L) bool, True = masked (future)
+        causal_mask: torch.Tensor,  # (1, L, L) or (B, L, L) bool, True = masked
+        time_bias: Optional[torch.Tensor] = None,  # (B, L, L) optional scalar bias
     ) -> torch.Tensor:
         B, L, d = x.shape
 
@@ -67,6 +68,8 @@ class TimeAwareSelfAttention(nn.Module):
             attn = attn + torch.einsum("bid,bijd->bij", Q_t, time_emb)
             attn = attn + torch.einsum("bjd,bijd->bij", K_t, time_emb)
         attn = attn / self.scale
+        if time_bias is not None:
+            attn = attn + time_bias
 
         # Causal masking — mask future positions
         attn = attn.masked_fill(causal_mask, float("-inf"))
@@ -93,9 +96,9 @@ class TransformerBlock(nn.Module):
         self.ln2 = nn.LayerNorm(embed_dim)
         self.drop = nn.Dropout(ffn_dropout)
 
-    def forward(self, x, time_emb, causal_mask):
+    def forward(self, x, time_emb, causal_mask, time_bias=None):
         # Pre-norm residual
-        x = x + self.drop(self.attn(self.ln1(x), time_emb, causal_mask))
+        x = x + self.drop(self.attn(self.ln1(x), time_emb, causal_mask, time_bias=time_bias))
         x = x + self.drop(self.ffn(self.ln2(x)))
         return x
 
@@ -169,6 +172,11 @@ class TiSASRec(nn.Module):
 
         # Compute pairwise time embeddings: (B, L, L, d)
         time_emb = self.time_encoder(delta_t)  # (B, L, L, d)
+        time_bias = (
+            self.time_encoder.forward_bias(delta_t)
+            if hasattr(self.time_encoder, "forward_bias")
+            else None
+        )
 
         causal = self._causal_mask(L, device)   # (1, L, L)
         if pad_mask is not None:
@@ -177,7 +185,7 @@ class TiSASRec(nn.Module):
             causal = causal | pad_col
 
         for block in self.blocks:
-            x = block(x, time_emb, causal)
+            x = block(x, time_emb, causal, time_bias=time_bias)
 
         return self.ln(x)  # (B, L, d)
 

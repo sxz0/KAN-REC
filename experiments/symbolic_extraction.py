@@ -63,16 +63,23 @@ def format_formula(name: str, params: np.ndarray | None) -> str:
     if params is None:
         return f"{name}: fit failed"
     p = params
+
+    def _sgn_exp(b: float) -> str:
+        return f"exp(−{b:.3f}·Δt)" if b >= 0 else f"exp(+{-b:.3f}·Δt)"
+
+    def _sgn_pow(b: float) -> str:
+        return f"(Δt+1)^(−{b:.3f})" if b >= 0 else f"(Δt+1)^(+{-b:.3f})"
+
     if name == "Exponential decay":
-        return f"{p[0]:.3f}·exp(−{p[1]:.3f}·Δt) + {p[2]:.3f}"
+        return f"{p[0]:.3f}·{_sgn_exp(p[1])} + {p[2]:.3f}"
     if name == "Power law":
-        return f"{p[0]:.3f}·(Δt+1)^(−{p[1]:.3f}) + {p[2]:.3f}"
+        return f"{p[0]:.3f}·{_sgn_pow(p[1])} + {p[2]:.3f}"
     if name == "Logarithmic":
         return f"{p[0]:.3f}·log(Δt+1) + {p[1]:.3f}"
     if name == "Linear":
         return f"{p[0]:.3f}·Δt + {p[1]:.3f}"
     if name == "Exp + power":
-        return f"{p[0]:.3f}·exp(−{p[1]:.3f}·Δt) + {p[2]:.3f}·(Δt+1)^(−{p[3]:.3f})"
+        return f"{p[0]:.3f}·{_sgn_exp(p[1])} + {p[2]:.3f}·{_sgn_pow(p[3])}"
     return str(params)
 
 
@@ -102,7 +109,13 @@ def main() -> None:
     n_items = state["item_emb.weight"].shape[0] - 1
     embed_dim = state["item_emb.weight"].shape[1]
     max_seq_len = state["pos_emb.weight"].shape[0]
-    enc = KANTimeEncoder(embed_dim=embed_dim, grid_size=args.grid_size, spline_order=args.spline_order)
+    has_bias = any(k.startswith("time_encoder.bias_spline.") for k in state)
+    enc = KANTimeEncoder(
+        embed_dim=embed_dim,
+        grid_size=args.grid_size,
+        spline_order=args.spline_order,
+        use_bias=has_bias,
+    )
     model = TiSASRec(n_items=n_items, max_seq_len=max_seq_len, embed_dim=embed_dim,
                      n_layers=args.n_layers, ffn_dim=args.ffn_dim, time_encoder=enc).to(device)
     model.load_state_dict(state)
@@ -136,6 +149,19 @@ def main() -> None:
         marker = " ◀ best" if i == 0 else ""
         print(f"  {i+1:<5} {f['r2']:>7.4f}   {formula}{marker}")
     print("=" * 65)
+
+    # Optional scalar temporal attention bias b(Δt)
+    bias_curve = model.time_encoder.get_bias_curve(
+        n_points=args.n_points, t_min=t_min, t_max=t_max
+    )
+    if bias_curve is not None:
+        bt, by = bias_curve
+        bfits = fit_candidates(bt, by)
+        print("\nScalar Temporal Attention Bias b(Δt):")
+        print(f"  range: [{by.min():.4f}, {by.max():.4f}]")
+        for i, f in enumerate(bfits[:3]):
+            marker = " ◀ best" if i == 0 else ""
+            print(f"  {i+1:<5} {f['r2']:>7.4f}   {format_formula(f['name'], f['params'])}{marker}")
 
     best = fits[0]
 
