@@ -64,6 +64,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--encoder", choices=["kan", "sinusoidal", "bucket", "none"], default="kan")
     p.add_argument("--grid-size", type=int, default=5)
     p.add_argument("--spline-order", type=int, default=3)
+    p.add_argument("--grid-eps", type=float, default=0.02,
+                   help="KAN grid blend: 0.0=pure quantile, 1.0=pure uniform")
+    p.add_argument("--grid-update-every", type=int, default=0,
+                   help="Refresh KAN grid every N epochs (0=warm-up before epoch 1 only)")
+    p.add_argument("--mono-reg", type=float, default=0.0,
+                   help="Weight for KAN monotonicity penalty (0=disabled)")
     p.add_argument("--n-buckets", type=int, default=256)
 
     # Model
@@ -74,6 +80,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--ffn-dropout", type=float, default=0.2)
 
     # Training
+    p.add_argument("--loss", choices=["bpr", "ce"], default="bpr",
+                   help="Training loss: bpr (1 negative) or ce (full-softmax)")
+    p.add_argument("--filter-neg", action="store_true",
+                   help="Reject sampled negatives equal to the target item (BPR only)")
     p.add_argument("--epochs", type=int, default=50)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--weight-decay", type=float, default=1e-6)
@@ -128,7 +138,7 @@ def evaluate(
     model.eval()
     hit_sums = {k: 0.0 for k in ks}
     ndcg_sums = {k: 0.0 for k in ks}
-    n_batches = 0
+    n_examples = 0
 
     all_items = torch.arange(1, n_items + 1, device=device)  # (n_items,)
 
@@ -136,19 +146,20 @@ def evaluate(
         item_seq = item_seq.to(device)
         delta_t  = delta_t.to(device)
         labels   = labels.to(device)
+        batch_n  = labels.size(0)
 
         scores = model.predict(item_seq, delta_t, all_items)  # (B, n_items)
         # Zero out the score for padding item 0 — it's not in `all_items` range
         # but shift: all_items is 1-indexed, scores[:,0] is item 1 — correct.
 
         for k in ks:
-            hit_sums[k]  += hit_at_k(scores, labels - 1, k)   # -1: 0-indexed into scores
-            ndcg_sums[k] += ndcg_at_k(scores, labels - 1, k)
-        n_batches += 1
+            hit_sums[k]  += hit_at_k(scores, labels - 1, k) * batch_n   # -1: 0-indexed into scores
+            ndcg_sums[k] += ndcg_at_k(scores, labels - 1, k) * batch_n
+        n_examples += batch_n
 
     return {
-        **{f"HR@{k}":   hit_sums[k]  / n_batches for k in ks},
-        **{f"NDCG@{k}": ndcg_sums[k] / n_batches for k in ks},
+        **{f"HR@{k}":   hit_sums[k]  / n_examples for k in ks},
+        **{f"NDCG@{k}": ndcg_sums[k] / n_examples for k in ks},
     }
 
 
@@ -156,12 +167,17 @@ def evaluate(
 def measure_latency(model, loader, device, n_batches: int = 50) -> float:
     model.eval()
     times = []
+    use_cuda = device.type == "cuda"
     for i, (item_seq, delta_t, _) in enumerate(loader):
         if i >= n_batches:
             break
         item_seq, delta_t = item_seq.to(device), delta_t.to(device)
+        if use_cuda:
+            torch.cuda.synchronize()
         t0 = time.perf_counter()
         _ = model(item_seq, delta_t)
+        if use_cuda:
+            torch.cuda.synchronize()
         times.append(time.perf_counter() - t0)
     return float(np.median(times)) * 1000.0
 
@@ -187,12 +203,34 @@ def plot_decay_curve(encoder: KANTimeEncoder, save_dir: str) -> None:
 
 # ── Build time encoder ────────────────────────────────────────────────────────
 
+def _valid_causal_delta_t(item_seq: torch.Tensor, delta_t: torch.Tensor) -> torch.Tensor:
+    """Select Δt entries for non-padded, causal (j <= i) position pairs."""
+    L = item_seq.size(1)
+    non_pad = item_seq != 0  # (B, L)
+    causal_ok = torch.tril(torch.ones(L, L, dtype=torch.bool, device=item_seq.device))
+    valid = (non_pad.unsqueeze(2) & non_pad.unsqueeze(1)) & causal_ok.unsqueeze(0)
+    return delta_t[valid] if valid.any() else delta_t.reshape(-1)
+
+
+def _sample_negatives(labels: torch.Tensor, n_items: int, filter_neg: bool) -> torch.Tensor:
+    neg_ids = torch.randint(1, n_items + 1, labels.shape, device=labels.device)
+    if filter_neg and n_items > 1:
+        clash = neg_ids == labels
+        while clash.any():
+            neg_ids[clash] = torch.randint(
+                1, n_items + 1, (int(clash.sum().item()),), device=labels.device
+            )
+            clash = neg_ids == labels
+    return neg_ids
+
+
 def build_time_encoder(args, embed_dim: int) -> nn.Module:
     if args.encoder == "kan":
         return KANTimeEncoder(
             embed_dim=embed_dim,
             grid_size=args.grid_size,
             spline_order=args.spline_order,
+            grid_eps=args.grid_eps,
         )
     elif args.encoder == "sinusoidal":
         return SinusoidalTimeEncoder(embed_dim=embed_dim)
@@ -269,18 +307,19 @@ def main() -> None:
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"  Parameters: {n_params:,}")
 
-    # Warm up KAN grid on a representative delta_t batch
+    # Warm up KAN grid on valid causal non-padded delta_t pairs only
     if args.encoder == "kan":
-        _, first_dt, _ = next(iter(train_loader))
-        model.time_encoder.update_grid(first_dt.to(device))
-        print("  KAN time grid updated on warm-up batch")
+        first_seq, first_dt, _ = next(iter(train_loader))
+        dt_for_grid = _valid_causal_delta_t(first_seq.to(device), first_dt.to(device))
+        model.time_encoder.update_grid(dt_for_grid)
+        print(f"  KAN time grid updated on {dt_for_grid.numel():,} valid causal Δt pairs (grid_eps={args.grid_eps})")
 
-    # ── Training (BPR loss with in-batch negative sampling) ───────────────
-    print("\n[3/4] Training...")
+    # ── Training ──────────────────────────────────────────────────────────
+    print(f"\n[3/4] Training (loss={args.loss})...")
     optimizer = torch.optim.Adam(
         model.parameters(), lr=args.lr, weight_decay=args.weight_decay
     )
-    best_ndcg10 = 0.0
+    best_ndcg10 = -1.0
     best_ckpt = save_dir / f"best_{args.encoder}.pt"
 
     for epoch in range(1, args.epochs + 1):
@@ -288,27 +327,37 @@ def main() -> None:
         epoch_loss = 0.0
         t0 = time.time()
 
+        if args.encoder == "kan" and args.grid_update_every > 0 and epoch > 1 and (epoch - 1) % args.grid_update_every == 0:
+            g_seq, g_dt, _ = next(iter(train_loader))
+            dt_for_grid = _valid_causal_delta_t(g_seq.to(device), g_dt.to(device))
+            model.time_encoder.update_grid(dt_for_grid)
+            print(f"    KAN grid refreshed at epoch {epoch} ({dt_for_grid.numel():,} valid Δt pairs)")
+
         for step, (item_seq, delta_t, labels) in enumerate(train_loader):
             item_seq = item_seq.to(device)
             delta_t  = delta_t.to(device)
             labels   = labels.to(device)       # (B,) positive item ids (1-indexed)
-
-            # Sample one negative per example (uniform, not guaranteed non-positive)
-            neg_ids = torch.randint(1, n_items + 1, labels.shape, device=device)
 
             optimizer.zero_grad()
 
             # Sequence representation from last position
             h = model(item_seq, delta_t)[:, -1, :]  # (B, d)
 
-            pos_emb = model.item_emb(labels)    # (B, d)
-            neg_emb = model.item_emb(neg_ids)   # (B, d)
+            if args.loss == "ce":
+                # Full-softmax cross-entropy over items 1..n_items
+                logits = h @ model.item_emb.weight[1:].T  # (B, n_items)
+                loss = nn.functional.cross_entropy(logits, labels - 1)
+            else:
+                neg_ids = _sample_negatives(labels, n_items, args.filter_neg)
+                pos_emb = model.item_emb(labels)    # (B, d)
+                neg_emb = model.item_emb(neg_ids)   # (B, d)
+                pos_scores = (h * pos_emb).sum(-1)  # (B,)
+                neg_scores = (h * neg_emb).sum(-1)  # (B,)
+                # BPR loss: -log σ(pos - neg)
+                loss = -nn.functional.logsigmoid(pos_scores - neg_scores).mean()
 
-            pos_scores = (h * pos_emb).sum(-1)  # (B,)
-            neg_scores = (h * neg_emb).sum(-1)  # (B,)
-
-            # BPR loss: -log σ(pos - neg)
-            loss = -nn.functional.logsigmoid(pos_scores - neg_scores).mean()
+            if args.encoder == "kan" and args.mono_reg > 0.0:
+                loss = loss + args.mono_reg * model.time_encoder.monotonicity_loss()
 
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 5.0)
@@ -346,6 +395,11 @@ def main() -> None:
     # Save per-run JSON for aggregation across seeds
     result = {
         "encoder": args.encoder,
+        "loss": args.loss,
+        "filter_neg": args.filter_neg,
+        "grid_eps": args.grid_eps,
+        "grid_update_every": args.grid_update_every,
+        "mono_reg": args.mono_reg,
         "seed": args.seed,
         "n_params": n_params,
         "latency_ms": latency_ms,

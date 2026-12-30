@@ -10,7 +10,7 @@ build/
 .eggs/
 
 # Data (raw datasets are large and not versioned)
-data/
+/data/
 dataset/
 *.csv
 *.tsv

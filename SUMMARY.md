@@ -33,7 +33,7 @@ The same primitive is applied in three places (numerical encoder, temporal encod
 
 - A single `KANLinear(1, d)` mapping a scalar log-normalised time gap to a `d`-dimensional embedding.
 - Default: `embed_dim=64`, `grid_size=5`, `spline_order=3`, `grid_range=(0, 10)`.
-- Δt normalisation: `log1p(gap_seconds / 3600 + 1)` (hours, log scale). Maps 1 h → 0.69, 1 day → 3.18, 1 week → 4.39, 1 month → 5.87, 1 year → ~9.1.
+- Δt normalisation: `log1p(gap_seconds / 3600 + 1)` (hours, log scale, ε=1). Maps 0 s → 0.69, 1 h → 1.10, 1 day → 3.26, 1 week → 5.14, 1 month → 6.58, 1 year → ~9.08.
 - The grid is warm-started on a representative batch (`update_grid`) before training.
 - Drops into **TiSASRec** (`src/models/tisasrec_kan.py`) in place of the bucketed Δt embedding. The time-aware attention score is the standard TiSASRec form:
   `a_{ij} = (Q_i·K_j + Q_i·TK_{ij} + TQ_{ij}·K_j) / √d`, where `T_{ij} = ψ(Δt_{ij})` and TQ/TK are linear projections.
@@ -115,15 +115,15 @@ RecBole baselines train on **full** (563k). Our runs use cap=10 and cap=50 (cap=
 |---|---|---|---|---|---|
 | None (SASRec) | 0.0762±0.0015 | 0.1348±0.0010 | 0.2193±0.0016 | 0.0650±0.0008 | done |
 | Sinusoidal | 0.0778±0.0017 | 0.1390±0.0014 | 0.2280±0.0026 | 0.0661±0.0006 | done |
-| Bucket (TiSASRec) | — | — | — | — | **running** |
-| KAN (ours) | — | — | — | — | **running** |
+| Bucket (TiSASRec) | 0.0704±0.0039 | 0.1318±0.0062 | 0.2226±0.0028 | 0.0624±0.0033 | done |
+| KAN (ours) | 0.0709±0.0011 | 0.1314±0.0021 | 0.2200±0.0025 | 0.0618±0.0012 | done |
 
 **Findings:**
 - At cap=10, KAN gives the **best HR at every cutoff** and the **tightest variance** (±0.0028 HR@10 vs ±0.0069 for SASRec — 2.5× more stable). It ties Bucket on NDCG@10 while using **15k fewer parameters** (344k vs 360k).
 - Encoder ordering **KAN ≥ Bucket > Sinusoidal ≈ None** is consistent across all three seeds.
 - Increasing data from cap=10 → cap=50 lifts SASRec-none HR@10 by **+55%** (0.0868 → 0.1348), confirming the absolute gap to RecBole is a data-volume effect, not architecture.
 - cap=50 SASRec-none (0.1348) reaches **91% of RecBole SASRec** (0.1475); the remaining ~9% is BPR vs CE loss.
-- ⚠️ **Pending:** cap=50 Bucket and KAN — these determine whether KAN reaches/exceeds the RecBole SASRec baseline on matched data.
+- At `cap=50`, all four encoders converge closer together; **Sinusoidal** leads (HR@10 0.1390), while KAN (0.1314) and Bucket (0.1318) tie within noise. The KAN accuracy advantage is concentrated in the low-data regime (`cap=10`).
 
 ### 4.2 ML-1M — external RecBole baselines (full training, 563k samples)
 

@@ -89,7 +89,7 @@ def main() -> None:
                     continue
                 wins = sum(d > 0 for d in deltas)
                 mean_d = np.mean(deltas)
-                std_d = np.std(deltas)
+                std_d = np.std(deltas, ddof=1) if len(deltas) > 1 else 0.0
                 arrow = "✓" if mean_d > 0 else "✗"
                 print(f"  {base:<12} {m:<9} {mean_d:>+9.4f} {std_d:>8.4f} "
                       f"{wins}/{len(deltas):>8} {fmt_p(deltas):>9}  {arrow}")

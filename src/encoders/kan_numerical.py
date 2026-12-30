@@ -65,6 +65,7 @@ class KANNumericalEncoder(nn.Module):
         Returns (x_vals, y_vals) where y_vals has shape (n_points, embed_dim).
         Useful for plotting the encoder's learned function.
         """
-        x_range = torch.linspace(x_min, x_max, n_points).unsqueeze(1)
+        device = next(self.encoders[field_idx].parameters()).device
+        x_range = torch.linspace(x_min, x_max, n_points, device=device).unsqueeze(1)
         y = self.encoders[field_idx](x_range)
-        return x_range.squeeze(1).numpy(), y.numpy()
+        return x_range.squeeze(1).cpu().numpy(), y.detach().cpu().numpy()

@@ -21,6 +21,7 @@ from scipy.stats import pearsonr
 import torch
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+from src.data.ml1m import normalise_delta_t
 from src.encoders.kan_time import KANTimeEncoder
 from src.models.tisasrec_kan import TiSASRec
 
@@ -53,7 +54,7 @@ def fit_candidates(t: np.ndarray, y: np.ndarray) -> list[dict]:
             y_pred = fn(t, *popt)
             r2 = r_squared(y, y_pred)
             results.append({"name": name, "params": popt, "r2": r2, "fn": fn, "y_pred": y_pred})
-        except RuntimeError:
+        except (RuntimeError, ValueError, OverflowError):
             results.append({"name": name, "params": None, "r2": -np.inf, "fn": fn, "y_pred": None})
     return sorted(results, key=lambda x: x["r2"], reverse=True)
 
@@ -78,20 +79,29 @@ def format_formula(name: str, params: np.ndarray | None) -> str:
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--save-dir", default="saved")
+    p.add_argument("--ckpt", default=None, help="Optional explicit checkpoint path")
+    p.add_argument("--grid-size", type=int, default=5)
+    p.add_argument("--spline-order", type=int, default=3)
+    p.add_argument("--n-layers", type=int, default=2)
+    p.add_argument("--ffn-dim", type=int, default=256)
     p.add_argument("--n-points", type=int, default=500)
     args = p.parse_args()
 
     save_dir = Path(args.save_dir)
-    ckpt     = save_dir / "kan" / "best_kan.pt"
+    ckpt     = Path(args.ckpt) if args.ckpt else save_dir / "kan" / "best_kan.pt"
     out_dir  = save_dir / "figures"
     out_dir.mkdir(exist_ok=True)
 
     # ── Load model and extract decay curve ────────────────────────────────────
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    enc = KANTimeEncoder(embed_dim=64, grid_size=5, spline_order=3)
-    model = TiSASRec(n_items=3533, max_seq_len=20, embed_dim=64,
-                     n_layers=2, ffn_dim=256, time_encoder=enc).to(device)
-    model.load_state_dict(torch.load(ckpt, map_location=device, weights_only=True))
+    state = torch.load(ckpt, map_location=device, weights_only=True)
+    n_items = state["item_emb.weight"].shape[0] - 1
+    embed_dim = state["item_emb.weight"].shape[1]
+    max_seq_len = state["pos_emb.weight"].shape[0]
+    enc = KANTimeEncoder(embed_dim=embed_dim, grid_size=args.grid_size, spline_order=args.spline_order)
+    model = TiSASRec(n_items=n_items, max_seq_len=max_seq_len, embed_dim=embed_dim,
+                     n_layers=args.n_layers, ffn_dim=args.ffn_dim, time_encoder=enc).to(device)
+    model.load_state_dict(state)
     model.eval()
 
     t_vals, y_mat = model.time_encoder.get_decay_curve(n_points=args.n_points)
@@ -145,7 +155,7 @@ def main() -> None:
                 r2 = r_squared(y_d, fn(t_vals, *popt))
                 if r2 > best_r2:
                     best_r2, best_name, best_pred = r2, name, fn(t_vals, *popt)
-            except RuntimeError:
+            except (RuntimeError, ValueError, OverflowError):
                 pass
         dim_best_r2[d]       = best_r2
         dim_best_name[d]     = best_name
@@ -177,7 +187,8 @@ def main() -> None:
     ax0 = fig.add_subplot(gs[0, 0])
     ax0.plot(t_vals, y_mean, lw=2, color="#2ca02c")
     ax0.axhline(0, color="gray", lw=0.6, ls="--")
-    for lbl, h in [("1d", 3.18), ("1w", 4.39)]:
+    for lbl, secs in [("1d", 86400.0), ("1w", 7 * 86400.0)]:
+        h = float(normalise_delta_t(np.array(secs)))
         ax0.axvline(h, color="lightgray", lw=0.8, ls=":")
         ax0.text(h + 0.05, ax0.get_ylim()[0] if ax0.get_ylim()[0] != 0.0 else -0.002,
                  lbl, fontsize=8, color="gray")

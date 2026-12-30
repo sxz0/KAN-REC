@@ -104,11 +104,17 @@ class DeepFM(nn.Module):
         for emb in self.cat_linear:
             nn.init.zeros_(emb.weight)
 
-    def forward(self, cat_x: torch.Tensor, num_x: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        cat_x: torch.Tensor,
+        num_x: torch.Tensor,
+        return_logits: bool = False,
+    ) -> torch.Tensor:
         """
         cat_x: (batch, n_cat)  — integer category indices
         num_x: (batch, n_num)  — float normalized values
-        returns: (batch,)      — CTR probability ∈ (0, 1)
+        return_logits: if True, return raw logits before sigmoid
+        returns: (batch,)      — CTR probability ∈ (0, 1) (or raw logits)
         """
         # ── Embeddings ──────────────────────────────────────────────────────
         cat_emb = torch.stack(
@@ -138,7 +144,8 @@ class DeepFM(nn.Module):
         flat = all_emb.view(all_emb.size(0), -1)    # (batch, n_fields*d)
         deep_out = self.deep(flat).squeeze(-1)       # (batch,)
 
-        return torch.sigmoid(first_order + second_order + deep_out)
+        logits = first_order + second_order + deep_out
+        return logits if return_logits else torch.sigmoid(logits)
 
     def update_deep_grid(self, cat_x: torch.Tensor, num_x: torch.Tensor) -> None:
         """Adapt KAN deep-layer grids to the data distribution. Call once before training."""

@@ -113,12 +113,17 @@ def measure_latency(model: nn.Module, loader, device, n_batches: int = 50) -> fl
     """Returns median inference time per batch in milliseconds."""
     model.eval()
     times: list[float] = []
+    use_cuda = device.type == "cuda"
     for i, (num_x, cat_x, _) in enumerate(loader):
         if i >= n_batches:
             break
         num_x, cat_x = num_x.to(device), cat_x.to(device)
+        if use_cuda:
+            torch.cuda.synchronize()
         t0 = time.perf_counter()
         _ = model(cat_x, num_x)
+        if use_cuda:
+            torch.cuda.synchronize()
         times.append(time.perf_counter() - t0)
     return float(np.median(times)) * 1000.0
 
@@ -238,13 +243,7 @@ def main() -> None:
 
     import torch.nn.functional as F
 
-    def weighted_bce(preds: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
-        eps = 1e-7
-        p = preds.clamp(eps, 1 - eps)
-        w = torch.where(labels > 0.5,
-                        labels.new_full(labels.shape, pos_weight),
-                        torch.ones_like(labels))
-        return F.binary_cross_entropy(p, labels, weight=w)
+    pos_weight_t = torch.tensor(pos_weight, dtype=torch.float32, device=device)
 
     optimizer = torch.optim.Adam(
         model.parameters(), lr=args.lr, weight_decay=args.weight_decay
@@ -263,8 +262,10 @@ def main() -> None:
             labels = labels.to(device)
 
             optimizer.zero_grad()
-            preds = model(cat_x, num_x)
-            loss = weighted_bce(preds, labels)
+            logits = model(cat_x, num_x, return_logits=True)
+            loss = F.binary_cross_entropy_with_logits(
+                logits, labels, pos_weight=pos_weight_t
+            )
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             optimizer.step()

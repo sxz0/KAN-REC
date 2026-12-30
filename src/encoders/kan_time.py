@@ -3,6 +3,7 @@ import math
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from efficient_kan import KANLinear
 
@@ -26,6 +27,7 @@ class KANTimeEncoder(nn.Module):
         grid_size: int = 5,
         spline_order: int = 3,
         scale_noise: float = 0.1,
+        grid_eps: float = 0.02,
         grid_range: tuple = (0.0, 10.0),
     ):
         super().__init__()
@@ -37,6 +39,7 @@ class KANTimeEncoder(nn.Module):
             grid_size=grid_size,
             spline_order=spline_order,
             scale_noise=scale_noise,
+            grid_eps=grid_eps,
             grid_range=list(grid_range),
         )
 
@@ -49,9 +52,35 @@ class KANTimeEncoder(nn.Module):
         out = self.spline(delta_t.reshape(-1, 1))
         return out.view(*shape, self.embed_dim)
 
-    def update_grid(self, delta_t: torch.Tensor) -> None:
-        """Adapt spline grid to observed Δt distribution.  Call once before training."""
-        self.spline.update_grid(delta_t.reshape(-1, 1))
+    def update_grid(self, delta_t: torch.Tensor, grid_eps: float | None = None) -> None:
+        """
+        Adapt spline grid to observed Δt distribution.
+
+        efficient_kan blends adaptive (quantile) and uniform knots via `grid_eps`:
+          - grid_eps=0.0  → pure quantile/adaptive knots
+          - grid_eps=0.02 → default (98% quantile, 2% uniform)
+          - grid_eps=1.0  → pure uniform knots
+        """
+        prev_eps = self.spline.grid_eps
+        if grid_eps is not None:
+            self.spline.grid_eps = grid_eps
+        try:
+            self.spline.update_grid(delta_t.reshape(-1, 1))
+        finally:
+            self.spline.grid_eps = prev_eps
+
+    def monotonicity_loss(self, n_points: int = 64) -> torch.Tensor:
+        """
+        Soft penalty encouraging ψ(Δt) to be monotonically non-increasing:
+            mean(ReLU(ψ(t_{i+1}) - ψ(t_i)))
+        """
+        device = next(self.spline.parameters()).device
+        t_vals = torch.linspace(
+            self.grid_range[0], self.grid_range[1], n_points, device=device
+        )
+        y_vals = self.spline(t_vals.unsqueeze(1))  # (n_points, embed_dim)
+        diffs = y_vals[1:] - y_vals[:-1]
+        return F.relu(diffs).mean()
 
     @torch.no_grad()
     def get_decay_curve(
