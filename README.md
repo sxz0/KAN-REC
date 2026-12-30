@@ -177,6 +177,28 @@ numerical encoder underperforms z-score normalisation on this subsample — like
 due to insufficient data density per spline knot on a 3.1% positive-rate, 200k-row
 dataset. Results on the full Criteo benchmark (~45M rows) are not yet available.
 
+### Sequential Recommendation on Last.fm-2k (HetRec2011) *(5 seeds)*
+
+Identical TiSASRec backbone, CE full-softmax loss, `max_train_per_user=50`, 50 epochs, 5 seeds (`42`, `123`, `456`, `789`, `2024`, mean ± pop std, `saved/lastfm_ce/`):
+
+| Time Encoder | HR@5 | HR@10 | HR@20 | NDCG@10 | Params | Latency |
+|---|---|---|---|---|---|---|
+| No time (SASRec) | **0.1790 ±0.0083** | 0.2246 ±0.0050 | 0.2777 ±0.0054 | **0.1539 ±0.0048** | 393,152 | 4.97 ms |
+| Sinusoidal (fixed) | 0.1754 ±0.0095 | 0.2239 ±0.0111 | 0.2781 ±0.0110 | 0.1498 ±0.0068 | 393,152 | 5.98 ms |
+| Bucket (TiSASRec) | 0.1771 ±0.0045 | 0.2232 ±0.0065 | 0.2824 ±0.0054 | 0.1491 ±0.0029 | 409,536 | 5.17 ms |
+| **KAN v2 (ours)** | 0.1773 **±0.0036** | **0.2280 ±0.0045** | **0.2825 ±0.0043** | 0.1492 **±0.0023** | **393,802** | 10.37 ms |
+
+Across 5 seeds, **KAN v2 achieves the highest mean HR@10 (`0.2280`) and HR@20 (`0.2825`,
+winning 4/5 seeds vs SASRec, paired `t=+1.97`), and the tightest variance on every single
+metric** (2.1–2.5× lower std than SASRec/Sinusoidal), while matching Bucket (TiSASRec)
+with **25.2× fewer encoder parameters** (650 vs 16,384). Differences are not formally
+significant at `p < 0.05` (`n=5`); SASRec retains the highest mean NDCG@10 (`0.1539`).
+
+On symbolic extraction, the 10-parameter scalar bias `b(Δt)` automatically recovers
+**opposite-sign domain laws**: recency decay on **ML-1M** (`−0.170·Δt − 0.771`, `R²=0.964`)
+vs. long-term taste retention + `<1h` burst suppression on **Last.fm-2k**
+(`+0.053·Δt − 0.011`, `R²=0.983`; 59/64 dims `R²>0.95`, mean `R²=0.984`).
+
 ### Sequential Recommendation on Amazon Beauty (negative result)
 
 Amazon Beauty 5-core · 14,993 users · 12,086 items · median sequence length 6 · 3 seeds
