@@ -31,12 +31,13 @@ plt.rcParams.update({"font.size": 11, "axes.spines.top": False, "axes.spines.rig
 # ── Candidate symbolic forms ──────────────────────────────────────────────────
 
 CANDIDATES = {
-    "Exponential decay":    (lambda t, a, b, c: a * np.exp(-b * t) + c,           [1.0,  0.5,  0.0]),
-    "Power law":            (lambda t, a, b, c: a * np.power(t + 1, -b) + c,      [1.0,  0.5,  0.0]),
-    "Logarithmic":          (lambda t, a, b:    a * np.log(t + 1) + b,             [1.0,  0.0]),
-    "Linear":               (lambda t, a, b:    a * t + b,                         [0.0,  0.0]),
+    "Exponential decay":    (lambda t, a, b, c: a * np.exp(-b * t) + c,           [1.0,  0.5,  0.0], ([-1e3, -10.0, -1e3], [1e3, 10.0, 1e3])),
+    "Power law":            (lambda t, a, b, c: a * np.power(t + 1, -b) + c,      [1.0,  0.5,  0.0], ([-1e3, -10.0, -1e3], [1e3, 10.0, 1e3])),
+    "Logarithmic":          (lambda t, a, b:    a * np.log(t + 1) + b,             [1.0,  0.0],       ([-1e3, -1e3], [1e3, 1e3])),
+    "Linear":               (lambda t, a, b:    a * t + b,                         [0.0,  0.0],       ([-1e3, -1e3], [1e3, 1e3])),
     "Exp + power":          (lambda t, a, b, c, d: a * np.exp(-b * t) + c * np.power(t + 1, -d),
-                                                                                    [0.5, 0.5, 0.5, 0.5]),
+                                                                                    [0.5, 0.5, 0.5, 0.5],
+                                                                                    ([-1e3, -10.0, -1e3, -10.0], [1e3, 10.0, 1e3, 10.0])),
 }
 
 
@@ -48,9 +49,9 @@ def r_squared(y_true: np.ndarray, y_pred: np.ndarray) -> float:
 
 def fit_candidates(t: np.ndarray, y: np.ndarray) -> list[dict]:
     results = []
-    for name, (fn, p0) in CANDIDATES.items():
+    for name, (fn, p0, bounds) in CANDIDATES.items():
         try:
-            popt, _ = curve_fit(fn, t, y, p0=p0, maxfev=10_000)
+            popt, _ = curve_fit(fn, t, y, p0=p0, bounds=bounds, maxfev=10_000)
             y_pred = fn(t, *popt)
             r2 = r_squared(y, y_pred)
             results.append({"name": name, "params": popt, "r2": r2, "fn": fn, "y_pred": y_pred})
@@ -122,12 +123,13 @@ def main() -> None:
     model.eval()
 
     # Evaluate strictly inside the valid observed B-spline support
+    # (+1e-3 avoids the single-point left-edge artifact where b_splines transitions at knot_min)
     order = model.time_encoder.spline.spline_order
     knot_min = float(model.time_encoder.spline.grid[0, order].item())
     knot_max = float(model.time_encoder.spline.grid[0, -(order + 1)].item())
     min_valid = float(normalise_delta_t(np.array(0.0)))
-    t_min = args.t_min if args.t_min is not None else max(min_valid, knot_min)
-    t_max = args.t_max if args.t_max is not None else knot_max
+    t_min = args.t_min if args.t_min is not None else max(min_valid, knot_min) + 1e-3
+    t_max = args.t_max if args.t_max is not None else knot_max - 1e-3
     print(f"Evaluating ψ(Δt) on valid support [{t_min:.3f}, {t_max:.3f}] "
           f"(active knots: [{knot_min:.3f}, {knot_max:.3f}])")
 
@@ -162,6 +164,32 @@ def main() -> None:
         for i, f in enumerate(bfits[:3]):
             marker = " ◀ best" if i == 0 else ""
             print(f"  {i+1:<5} {f['r2']:>7.4f}   {format_formula(f['name'], f['params'])}{marker}")
+
+        # Dedicated publication-ready figure for b(Δt)
+        fig_b, ax_b = plt.subplots(figsize=(6.8, 4.0))
+        ax_b.plot(bt, by, lw=2.4, color="#1f77b4", label="Learned KAN b(Δt)")
+        lin_fit = next((f for f in bfits if f["name"] == "Linear" and f["y_pred"] is not None), None)
+        if lin_fit is not None:
+            ax_b.plot(
+                bt, lin_fit["y_pred"], lw=1.8, ls="--", color="#d62728",
+                label=f"Linear: {format_formula(lin_fit['name'], lin_fit['params'])} (R²={lin_fit['r2']:.3f})",
+            )
+        ax_b.axhline(0, color="gray", lw=0.7, ls="--")
+        ymin = float(by.min())
+        for lbl, secs in [("1h", 3600.0), ("1d", 86400.0), ("1w", 7 * 86400.0), ("1mo", 30 * 86400.0)]:
+            h = float(normalise_delta_t(np.array(secs)))
+            if bt[0] <= h <= bt[-1]:
+                ax_b.axvline(h, color="lightgray", lw=0.9, ls=":")
+                ax_b.text(h + 0.06, ymin, lbl, fontsize=8, color="gray", va="bottom")
+        ax_b.set_xlabel("Δt  (log1p hours + 1)")
+        ax_b.set_ylabel("Attention logit bias b(Δt)")
+        ax_b.set_title("KAN Scalar Temporal Attention Bias (10 params)")
+        ax_b.legend(fontsize=9, frameon=False)
+        ax_b.grid(alpha=0.3)
+        bias_out = out_dir / "bias_curve.png"
+        fig_b.savefig(bias_out, dpi=150, bbox_inches="tight")
+        plt.close(fig_b)
+        print(f"Bias curve figure saved → {bias_out}")
 
     best = fits[0]
 

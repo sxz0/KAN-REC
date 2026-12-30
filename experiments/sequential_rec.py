@@ -33,6 +33,7 @@ from src.baselines.time_null import NullTimeEncoder
 from src.baselines.time_sinusoidal import SinusoidalTimeEncoder
 from src.data.ml1m import get_ml1m_loaders, pairwise_delta_t_from_ts
 from src.data.amazon import get_amazon_loaders
+from src.data.lastfm import get_lastfm_loaders
 from src.encoders.kan_time import KANTimeEncoder
 from src.models.tisasrec_kan import TiSASRec
 
@@ -43,8 +44,8 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="KAN-REC sequential rec on ML-1M")
 
     # Data
-    p.add_argument("--data-source", choices=["ml1m", "amazon"], default="ml1m",
-                   help="Dataset to use: ml1m or amazon")
+    p.add_argument("--data-source", choices=["ml1m", "amazon", "lastfm"], default="ml1m",
+                   help="Dataset to use: ml1m, amazon, or lastfm (also accepts 3-col TSV)")
     p.add_argument("--amazon-subset", default="Beauty",
                    choices=["Beauty", "Sports_and_Outdoors", "Toys_and_Games",
                             "Clothing_Shoes_and_Jewelry"],
@@ -269,6 +270,8 @@ def main() -> None:
     # Dataset tag used for save directory prefix
     if args.data_source == "amazon":
         dataset_tag = f"amazon_{args.amazon_subset.lower().split('_')[0]}"
+    elif args.data_source == "lastfm":
+        dataset_tag = "lastfm"
     else:
         dataset_tag = "ml1m"
     save_dir = Path(args.save_dir) / dataset_tag / args.encoder
@@ -286,6 +289,16 @@ def main() -> None:
         train_loader, val_loader, test_loader, n_items = get_amazon_loaders(
             data_dir=data_dir,
             subset=args.amazon_subset,
+            max_seq_len=args.max_seq_len,
+            max_train_per_user=args.max_train_per_user,
+            batch_size=args.batch_size,
+            num_workers=args.num_workers,
+            pairwise_on_cpu=False,
+        )
+    elif args.data_source == "lastfm":
+        data_dir = args.data_dir or "data/lastfm"
+        train_loader, val_loader, test_loader, n_items = get_lastfm_loaders(
+            data_dir=data_dir,
             max_seq_len=args.max_seq_len,
             max_train_per_user=args.max_train_per_user,
             batch_size=args.batch_size,
