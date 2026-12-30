@@ -84,20 +84,34 @@ class KANTimeEncoder(nn.Module):
         Adapt spline grid to observed Δt distribution.
 
         efficient_kan blends adaptive (quantile) and uniform knots via `grid_eps`:
-          - grid_eps=0.0  → pure quantile/adaptive knots
+          - grid_eps=0.0  → pure quantile/adaptive knots (clamped to >=0.02 if ties exist)
           - grid_eps=0.02 → default (98% quantile, 2% uniform)
           - grid_eps=1.0  → pure uniform knots
+
+        Guard: when a dataset has many tied Δt values (e.g. bursty tags/clicks at Δt=0),
+        pure quantile knots collapse to identical positions and cause 0/0 NaNs inside
+        Cox–de Boor B-spline recursion. If duplicate knots are detected, automatically
+        blend with uniform spacing (eps >= 0.05).
         """
+        flat = delta_t.reshape(-1, 1)
+        target_eps = self.spline.grid_eps if grid_eps is None else grid_eps
+        if target_eps < 0.05 and flat.numel() > 1:
+            sorted_x = torch.sort(flat, dim=0)[0]
+            q_idx = torch.linspace(
+                0, flat.numel() - 1, self.spline.grid_size + 1,
+                dtype=torch.int64, device=flat.device,
+            )
+            q_knots = sorted_x[q_idx].squeeze(1)
+            if (q_knots[1:] - q_knots[:-1]).min().item() < 1e-4:
+                target_eps = 0.05
+
         prev_eps = self.spline.grid_eps
-        if grid_eps is not None:
-            self.spline.grid_eps = grid_eps
+        self.spline.grid_eps = target_eps
         try:
-            flat = delta_t.reshape(-1, 1)
             self.spline.update_grid(flat)
             if self.bias_spline is not None:
                 prev_b_eps = self.bias_spline.grid_eps
-                if grid_eps is not None:
-                    self.bias_spline.grid_eps = grid_eps
+                self.bias_spline.grid_eps = target_eps
                 try:
                     self.bias_spline.update_grid(flat)
                 finally:
