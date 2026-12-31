@@ -111,13 +111,22 @@ def main() -> None:
     n_items = state["item_emb.weight"].shape[0] - 1
     embed_dim = state["item_emb.weight"].shape[1]
     max_seq_len = state["pos_emb.weight"].shape[0]
+    has_spline = any(k.startswith("time_encoder.spline.") for k in state)
     has_bias = any(k.startswith("time_encoder.bias_spline.") for k in state)
-    enc = KANTimeEncoder(
-        embed_dim=embed_dim,
-        grid_size=args.grid_size,
-        spline_order=args.spline_order,
-        use_bias=has_bias,
-    )
+    if has_bias and not has_spline:
+        from src.baselines.time_bias import KANBiasOnlyEncoder
+        enc = KANBiasOnlyEncoder(
+            embed_dim=embed_dim,
+            grid_size=args.grid_size,
+            spline_order=args.spline_order,
+        )
+    else:
+        enc = KANTimeEncoder(
+            embed_dim=embed_dim,
+            grid_size=args.grid_size,
+            spline_order=args.spline_order,
+            use_bias=has_bias,
+        )
     model = TiSASRec(n_items=n_items, max_seq_len=max_seq_len, embed_dim=embed_dim,
                      n_layers=args.n_layers, ffn_dim=args.ffn_dim, time_encoder=enc).to(device)
     model.load_state_dict(state)
@@ -125,14 +134,53 @@ def main() -> None:
 
     # Evaluate strictly inside the valid observed B-spline support
     # (+1e-3 avoids the single-point left-edge artifact where b_splines transitions at knot_min)
-    order = model.time_encoder.spline.spline_order
-    knot_min = float(model.time_encoder.spline.grid[0, order].item())
-    knot_max = float(model.time_encoder.spline.grid[0, -(order + 1)].item())
+    ref_spline = model.time_encoder.spline if has_spline else model.time_encoder.bias_spline
+    order = ref_spline.spline_order
+    knot_min = float(ref_spline.grid[0, order].item())
+    knot_max = float(ref_spline.grid[0, -(order + 1)].item())
     min_valid = float(normalise_delta_t(np.array(0.0)))
     t_min = args.t_min if args.t_min is not None else max(min_valid, knot_min) + 1e-3
     t_max = args.t_max if args.t_max is not None else knot_max - 1e-3
-    print(f"Evaluating ψ(Δt) on valid support [{t_min:.3f}, {t_max:.3f}] "
+    print(f"Evaluating on valid support [{t_min:.3f}, {t_max:.3f}] "
           f"(active knots: [{knot_min:.3f}, {knot_max:.3f}])")
+
+    if not has_spline:
+        bias_curve = model.time_encoder.get_bias_curve(
+            n_points=args.n_points, t_min=t_min, t_max=t_max
+        )
+        bt, by = bias_curve
+        bfits = fit_candidates(bt, by)
+        print("\nScalar Temporal Attention Bias b(Δt) [bias-only, 10 params]:")
+        print(f"  range: [{by.min():.4f}, {by.max():.4f}]")
+        for i, f in enumerate(bfits[:3]):
+            marker = " ◀ best" if i == 0 else ""
+            print(f"  {i+1:<5} {f['r2']:>7.4f}   {format_formula(f['name'], f['params'])}{marker}")
+        fig_b, ax_b = plt.subplots(figsize=(6.8, 4.0))
+        ax_b.plot(bt, by, lw=2.4, color="#1f77b4", label="Learned KAN b(Δt) [bias-only]")
+        lin_fit = next((f for f in bfits if f["name"] == "Linear" and f["y_pred"] is not None), None)
+        if lin_fit is not None:
+            ax_b.plot(
+                bt, lin_fit["y_pred"], lw=1.8, ls="--", color="#d62728",
+                label=f"Linear: {format_formula(lin_fit['name'], lin_fit['params'])} (R²={lin_fit['r2']:.3f})",
+            )
+        ax_b.axhline(0, color="gray", lw=0.7, ls="--")
+        ymin = float(by.min())
+        for lbl, secs in [("1h", 3600.0), ("1d", 86400.0), ("1w", 7 * 86400.0), ("1mo", 30 * 86400.0)]:
+            h = float(normalise_delta_t(np.array(secs)))
+            if bt[0] <= h <= bt[-1]:
+                ax_b.axvline(h, color="lightgray", lw=0.9, ls=":")
+                ax_b.text(h + 0.06, ymin, lbl, fontsize=8, color="gray", va="bottom")
+        ax_b.set_xlabel("Δt  (log1p hours + 1)")
+        ax_b.set_ylabel("Attention logit bias b(Δt)")
+        ax_b.set_title("KAN Scalar Temporal Attention Bias (10 params, bias-only)")
+        ax_b.legend(fontsize=9, frameon=False)
+        ax_b.grid(alpha=0.3)
+        suffix = f"_{args.tag}" if args.tag else ""
+        bias_out = out_dir / f"bias_curve{suffix}.png"
+        fig_b.savefig(bias_out, dpi=150, bbox_inches="tight")
+        plt.close(fig_b)
+        print(f"Bias curve figure saved → {bias_out}")
+        return
 
     t_vals, y_mat = model.time_encoder.get_decay_curve(
         n_points=args.n_points, t_min=t_min, t_max=t_max

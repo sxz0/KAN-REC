@@ -1,3 +1,6 @@
+# Local arXiv draft (not versioned)
+/paper/
+
 # Virtual environment
 .venv/
 

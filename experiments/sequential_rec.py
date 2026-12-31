@@ -28,6 +28,7 @@ import torch.nn as nn
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from src.baselines.time_bias import ALiBiTimeEncoder, KANBiasOnlyEncoder
 from src.baselines.time_buckets import BucketTimeEncoder
 from src.baselines.time_null import NullTimeEncoder
 from src.baselines.time_sinusoidal import SinusoidalTimeEncoder
@@ -62,7 +63,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--num-workers", type=int, default=0)
 
     # Time encoder
-    p.add_argument("--encoder", choices=["kan", "sinusoidal", "bucket", "none"], default="kan")
+    p.add_argument("--encoder", choices=["kan", "kan_bias", "alibi", "sinusoidal", "bucket", "none"], default="kan")
+    p.add_argument("--alibi-slope", type=float, default=0.25,
+                   help="Fixed negative slope for --encoder alibi: b(Δt) = -slope * Δt")
     p.add_argument("--grid-size", type=int, default=5)
     p.add_argument("--spline-order", type=int, default=3)
     p.add_argument("--grid-eps", type=float, default=0.02,
@@ -248,6 +251,15 @@ def build_time_encoder(args, embed_dim: int) -> nn.Module:
             grid_eps=args.grid_eps,
             use_bias=args.time_bias,
         )
+    elif args.encoder == "kan_bias":
+        return KANBiasOnlyEncoder(
+            embed_dim=embed_dim,
+            grid_size=args.grid_size,
+            spline_order=args.spline_order,
+            grid_eps=args.grid_eps,
+        )
+    elif args.encoder == "alibi":
+        return ALiBiTimeEncoder(embed_dim=embed_dim, slope=args.alibi_slope)
     elif args.encoder == "sinusoidal":
         return SinusoidalTimeEncoder(embed_dim=embed_dim)
     elif args.encoder == "bucket":
@@ -338,7 +350,7 @@ def main() -> None:
     print(f"  Parameters: {n_params:,}")
 
     # Warm up KAN grid on valid causal non-padded delta_t pairs (multi-batch)
-    if args.encoder == "kan":
+    if args.encoder in ("kan", "kan_bias"):
         dt_chunks = []
         for bi, (w_seq, w_dt, _) in enumerate(train_loader):
             if bi >= max(1, args.grid_warmup_batches):
@@ -348,7 +360,7 @@ def main() -> None:
         model.time_encoder.update_grid(dt_for_grid)
         print(
             f"  KAN time grid updated on {dt_for_grid.numel():,} valid causal Δt pairs "
-            f"({len(dt_chunks)} batches, grid_eps={args.grid_eps}, time_bias={args.time_bias})"
+            f"({len(dt_chunks)} batches, grid_eps={args.grid_eps}, time_bias={args.time_bias or args.encoder == 'kan_bias'})"
         )
 
     # ── Training ──────────────────────────────────────────────────────────
@@ -364,7 +376,7 @@ def main() -> None:
         epoch_loss = 0.0
         t0 = time.time()
 
-        if args.encoder == "kan" and args.grid_update_every > 0 and epoch > 1 and (epoch - 1) % args.grid_update_every == 0:
+        if args.encoder in ("kan", "kan_bias") and args.grid_update_every > 0 and epoch > 1 and (epoch - 1) % args.grid_update_every == 0:
             g_seq, g_dt, _ = next(iter(train_loader))
             dt_for_grid = _valid_causal_delta_t(g_seq.to(device), _to_delta_t(g_dt, device))
             model.time_encoder.update_grid(dt_for_grid)
@@ -394,9 +406,9 @@ def main() -> None:
                 # BPR loss: -log σ(pos - neg)
                 loss = -nn.functional.logsigmoid(pos_scores - neg_scores).mean()
 
-            if args.encoder == "kan" and args.mono_reg > 0.0:
+            if args.encoder in ("kan", "kan_bias") and args.mono_reg > 0.0:
                 loss = loss + args.mono_reg * model.time_encoder.monotonicity_loss()
-            if args.encoder == "kan" and args.smooth_reg > 0.0:
+            if args.encoder in ("kan", "kan_bias") and args.smooth_reg > 0.0:
                 loss = loss + args.smooth_reg * model.time_encoder.smoothness_loss()
 
             loss.backward()
@@ -442,7 +454,8 @@ def main() -> None:
         "grid_update_every": args.grid_update_every,
         "mono_reg": args.mono_reg,
         "smooth_reg": args.smooth_reg,
-        "time_bias": args.time_bias,
+        "time_bias": args.time_bias or (args.encoder == "kan_bias"),
+        "alibi_slope": args.alibi_slope if args.encoder == "alibi" else None,
         "seed": args.seed,
         "n_params": n_params,
         "latency_ms": latency_ms,
