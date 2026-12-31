@@ -125,17 +125,18 @@ RecBole baselines train on **full** (563k). Our runs use cap=10 and cap=50 (cap=
 - cap=50 SASRec-none (0.1348) reaches **91% of RecBole SASRec** (0.1475); the remaining ~9% is BPR vs CE loss.
 - At `cap=50`, all four encoders converge closer together; **Sinusoidal** leads (HR@10 0.1390), while KAN (0.1314) and Bucket (0.1318) tie within noise. The KAN accuracy advantage is concentrated in the low-data regime (`cap=10`).
 
-**cap=50 CE full-softmax (`saved/ml1m_cap50_ce/` & `saved/ml1m_cap50_ce_v2/`):**
+**cap=50 CE full-softmax — 3 seeds (`saved/ml1m_cap50_ce/` & `saved/ml1m_cap50_ce_v2/`):**
 
 | Time Encoder | Seeds | HR@5 | HR@10 | HR@20 | NDCG@10 | Params | Latency |
 |---|---|---|---|---|---|---|---|
-| None (SASRec) | 1 (s42) | 0.1279 | 0.2004 | 0.3010 | 0.1064 | 343,424 | 7.00 ms |
-| Sinusoidal | 1 (s42) | 0.1265 | 0.2024 | 0.3048 | 0.1057 | 343,424 | 7.99 ms |
-| Bucket (TiSASRec) | 1 (s42) | 0.1265 | 0.2037 | 0.3051 | 0.1058 | 359,808 | 7.19 ms |
-| KAN v1 (`mono-reg` + refresh) | 1 (s42) | 0.1269 | 0.1994 | 0.3049 | 0.1044 | 344,064 | 10.25 ms |
-| **KAN v2** (`time-bias` + `smooth-reg`) | **3** | **0.1261±0.0014** | **0.2020±0.0030** | **0.3033±0.0031** | **0.1050±0.0007** | **344,074** | 10.39 ms |
+| None (SASRec) | 3 | **0.1272±0.0006** | 0.1983±0.0050 | 0.2982±0.0037 | **0.1051±0.0019** | 343,424 | 7.00 ms |
+| Sinusoidal | 3 | 0.1267±0.0008 | 0.2005±0.0036 | 0.3029±0.0031 | 0.1050±0.0016 | 343,424 | 7.99 ms |
+| Bucket (TiSASRec) | 3 | **0.1272±0.0021** | **0.2020±0.0013** | 0.3030±0.0018 | 0.1050±0.0010 | 359,808 | 7.19 ms |
+| **KAN v2** (`time-bias` + `smooth-reg`) | **3** | 0.1261±0.0014 | **0.2020±0.0030** | **0.3033±0.0031** | 0.1050**±0.0007** | **344,074** | 10.39 ms |
 
-Switching from BPR (1 negative) to CE full-softmax lifts **every** encoder to ~0.200–0.204 HR@10 (+50–55%) and ~0.104–0.106 NDCG@10 (+60–69%), closing most of the gap to RecBole BERT4Rec (`0.2092` / `0.1067`) with 2.4× less training data. On seed 42, **KAN v2 improves every single metric over KAN v1** (`HR@10`: 0.1994 → 0.2020, `NDCG@10`: 0.1044 → 0.1054) with only **+10 parameters** (650 vs 16,384 encoder params — a **25.2× reduction** vs Bucket), and hits **0.2057 HR@10** on seed 123. Seeds `123`/`456` for the three baselines under CE are needed for a full paired test.
+On 3-vs-3 paired comparison, **KAN v2 beats `none` on 3/3 seeds for HR@10 (`+0.0037`, `p=0.143`)** and **matches `bucket` to 4 decimal places** (`0.2020` HR@10, `0.1050` NDCG@10) with **25.2× fewer encoder parameters** (650 vs 16,384) and the tightest NDCG@10 std (`±0.0007`).
+
+**KAN v2 ablation (ML-1M `cap=50`, CE, seed 42):** plain `0.2022 / 0.1068` · `smooth-reg` only `0.2015 / 0.1066` · `time-bias` only `0.2005 / 0.1048` · both (v2) `0.2020 / 0.1054` (HR@10 / NDCG@10). `--time-bias` is accuracy-neutral on ML-1M and serves primarily to disentangle global recency/retention into a single 10-param curve `b(Δt)`.
 
 ### 4.2 ML-1M — external RecBole baselines (full training, 563k samples)
 
@@ -157,31 +158,28 @@ Switching from BPR (1 negative) to CE full-softmax lifts **every** encoder to ~0
 - NARM and BERT4Rec are clearly strongest — but both use CE full-softmax, a stronger training signal than our BPR. They should be framed as **upper-bound references** under a different loss, not head-to-head competitors to the encoder ablation.
 - Among BPR-trained models, our cap=50 numbers are already comparable to RecBole SASRec.
 
-### 4.3 CTR — Criteo 200k, DeepFM (3 seeds)
+### 4.3 CTR — Criteo 200k, DeepFM (leakage-free + `BCEWithLogitsLoss`, 3 seeds)
 
-| Numerical encoder | Deep | AUC | Params | Latency |
+| Numerical encoder | Deep | AUC | LogLoss |
+|---|---|---|---|
+| **Raw (z-score)** | **KAN** | **0.7224±0.0022** | 0.6087±0.0511 |
+| Raw (z-score) | MLP | 0.7215±0.0019 | 0.6396±0.0070 |
+| AutoDis | MLP | 0.7108±0.0019 | **0.5928±0.0172** |
+| KAN | MLP | 0.6633±0.0124 | 0.8763±0.0875 |
+| KAN | KAN | 0.6064±0.0383 | 2.3062±1.1894 |
+
+**Findings:** Fixing preprocessor leakage + switching to `BCEWithLogitsLoss` lifted every config (`kan+mlp` jumped `0.541 → 0.663`). **Raw + KAN deep (`0.7224`) matches/edges Raw + MLP (`0.7215`)**, confirming the KAN interaction layer as a quality-neutral drop-in. On this 200k subsample, the KAN numerical encoder still trails `raw` and `AutoDis`.
+
+### 4.4 Amazon Beauty — second dataset (3 seeds, CE & BPR)
+
+| Time Encoder | CE HR@10 | CE NDCG@10 | BPR HR@10 | BPR NDCG@10 |
 |---|---|---|---|---|
-| Raw (z-score) | MLP | **0.7096±0.0004** | 2,524,326 | 4.3 ms |
-| Raw (z-score) | KAN | 0.7090±0.0051 | 6,214,774 | 5.3 ms |
-| KAN | KAN | 0.6531±0.0085 | 6,216,438 | 13.4 ms |
-| KAN | MLP | 0.5410±0.0029 | 2,525,990 | 21.3 ms |
+| Sinusoidal | **0.0740±0.0006** | **0.0437±0.0005** | **0.0281±0.0035** | **0.0141±0.0018** |
+| Bucket | **0.0740±0.0015** | 0.0434±0.0008 | 0.0272±0.0007 | 0.0133±0.0002 |
+| None (SASRec) | 0.0736±0.0020 | 0.0432±0.0005 | 0.0273±0.0006 | 0.0133±0.0006 |
+| KAN | 0.0723±0.0020 | 0.0426±0.0022 | 0.0250±0.0063 | 0.0120±0.0031 |
 
-**Findings:**
-- **KAN interaction layer ≈ MLP** when the input encoder is held fixed (Raw+KAN 0.7090 vs Raw+MLP 0.7096) — the KAN deep layer is a quality-neutral, interpretable drop-in. It costs ~2.5× parameters, though.
-- **KAN numerical encoder underperforms** z-score normalisation on this 200k/3% subsample (0.541 vs 0.710 with MLP deep). The spline appears data-hungry: with sparse positives and few rows per knot it cannot match a simple linear projection. Needs full Criteo (~1M+) to test fairly.
-- Class imbalance (3.1% positive) required class-weighted BCE; the OOM-safe grid warm-up uses a 256-row sample.
-
-### 4.4 Amazon Beauty — second dataset (3 seeds)
-
-| Time Encoder | HR@10 | NDCG@10 |
-|---|---|---|
-| None (SASRec) | 0.0273±0.0006 | 0.0133±0.0006 |
-| Sinusoidal | **0.0281±0.0035** | **0.0141±0.0018** |
-| Bucket | 0.0272±0.0007 | 0.0133±0.0002 |
-| KAN (ours) | 0.0250±0.0063 | 0.0120±0.0031 |
-| SASRec (RecBole, full) | 0.0442 | 0.0189 |
-
-**Finding (negative, honest):** on Beauty all encoders tie within noise and KAN is marginally worst with the highest variance. Sequences are short (median 6) and sparse — there is little temporal structure to learn, so the flexible spline overfits noise. This is a **scope condition**, not a contradiction: KAN helps when temporal structure exists (ML-1M), not when it is absent (Beauty).
+**Finding (negative, confirmed under both BPR and CE):** On short/sparse sequences (median 6), no learned temporal encoder helps and KAN is marginally weakest.
 
 ### 4.4b Last.fm-2k (HetRec2011) — 5 seeds, CE loss
 

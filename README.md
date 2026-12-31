@@ -94,25 +94,34 @@ With more training data all encoders converge; the fixed sinusoidal encoding ach
 the highest HR@10 at this scale. The KAN advantage is concentrated in the low-data
 regime. All differences are within noise at cap=50 (KAN vs bucket p≈0.90).
 
-#### Moderate-data regime — cap=50, CE full-softmax loss
+#### Moderate-data regime — cap=50, CE full-softmax loss *(3 seeds)*
 
-Trained with `--loss ce`, 50 epochs (`saved/ml1m_cap50_ce/` for baselines & KAN v1; `saved/ml1m_cap50_ce_v2/` for KAN v2):
+Trained with `--loss ce`, 50 epochs, seeds `42/123/456` (mean ± pop std, `saved/ml1m_cap50_ce/` & `saved/ml1m_cap50_ce_v2/`):
 
 | Time Encoder | Seeds | HR@5 | HR@10 | HR@20 | NDCG@10 | Params | Latency |
 |---|---|---|---|---|---|---|---|
-| No time (SASRec) | 1 (s42) | 0.1279 | 0.2004 | 0.3010 | 0.1064 | 343,424 | 7.00 ms |
-| Sinusoidal (fixed) | 1 (s42) | 0.1265 | 0.2024 | 0.3048 | 0.1057 | 343,424 | 7.99 ms |
-| Bucket (TiSASRec) | 1 (s42) | 0.1265 | 0.2037 | 0.3051 | 0.1058 | 359,808 | 7.19 ms |
-| KAN v1 (`mono-reg` + refresh) | 1 (s42) | 0.1269 | 0.1994 | 0.3049 | 0.1044 | 344,064 | 10.25 ms |
-| **KAN v2** (`time-bias` + `smooth-reg`) | **3** | **0.1261 ±0.0014** | **0.2020 ±0.0030** | **0.3033 ±0.0031** | **0.1050 ±0.0007** | **344,074** | 10.39 ms |
+| No time (SASRec) | 3 | **0.1272 ±0.0006** | 0.1983 ±0.0050 | 0.2982 ±0.0037 | **0.1051 ±0.0019** | 343,424 | 7.00 ms |
+| Sinusoidal (fixed) | 3 | 0.1267 ±0.0008 | 0.2005 ±0.0036 | 0.3029 ±0.0031 | 0.1050 ±0.0016 | 343,424 | 7.99 ms |
+| Bucket (TiSASRec) | 3 | **0.1272 ±0.0021** | **0.2020 ±0.0013** | 0.3030 ±0.0018 | 0.1050 ±0.0010 | 359,808 | 7.19 ms |
+| **KAN v2** (`time-bias` + `smooth-reg`) | **3** | 0.1261 ±0.0014 | **0.2020 ±0.0030** | **0.3033 ±0.0031** | 0.1050 **±0.0007** | **344,074** | 10.39 ms |
 
 Switching from BPR (1 negative) to CE full-softmax lifts **every** encoder from
-~0.131–0.139 to **~0.200–0.204 HR@10** (+50–55%) and ~0.062–0.066 to **~0.104–0.106 NDCG@10**
-(+60–69%), closing most of the gap to RecBole BERT4Rec using **2.4× less training data**.
-On seed 42, **KAN v2 improves every single metric over KAN v1** (`HR@10`: 0.1994 → 0.2020,
-`NDCG@10`: 0.1044 → 0.1054) with only **+10 parameters** (650 vs 16,384 encoder params —
-a **25.2× reduction** vs Bucket), and hits **0.2057 HR@10** on seed 123. Seeds `123`/`456`
-for `none`, `sinusoidal`, and `bucket` under CE are still needed for a full paired test.
+~0.131–0.139 to **~0.198–0.202 HR@10** (+47–55%) and ~0.062–0.066 to **~0.105 NDCG@10**.
+On 3-vs-3 paired comparison, **KAN v2 beats SASRec (`none`) on 3/3 seeds for HR@10 (`+0.0037`)**
+and **matches Bucket (TiSASRec) to 4 decimal places** (`0.2020` HR@10, `0.1050` NDCG@10)
+with **25.2× fewer encoder parameters** (650 vs 16,384) and the tightest NDCG@10 variance.
+
+**KAN v2 ablation (ML-1M `cap=50`, CE, seed 42):**
+
+| Variant | HR@5 | HR@10 | HR@20 | NDCG@10 |
+|---|---|---|---|---|
+| Plain KAN (no bias, no smooth) | 0.1261 | **0.2022** | 0.3034 | **0.1068** |
+| + `smooth-reg 0.01` only | **0.1286** | 0.2015 | **0.3038** | 0.1066 |
+| + `time-bias` only | 0.1223 | 0.2005 | **0.3038** | 0.1048 |
+| + `time-bias` + `smooth-reg` (KAN v2) | 0.1276 | 0.2020 | **0.3059** | 0.1054 |
+
+`--time-bias` is accuracy-neutral on ML-1M — its main benefit is **disentangling global
+temporal decay into one readable 10-parameter curve `b(Δt)`**.
 
 #### External baselines (RecBole, full training ~563k samples, CE loss)
 
@@ -161,21 +170,22 @@ Values are NDCG@10. Sweet spot: grid=5–10, order=3–4. Grid=20 overfits. The
 parameter cost of varying the grid is negligible (<1k across the full sweep); GPU
 latency is flat (2.7–3.8 ms).
 
-### CTR Prediction on Criteo (200k rows, exploratory)
+### CTR Prediction on Criteo (200k rows, leakage-free + `BCEWithLogitsLoss`, 3 seeds)
 
-DeepFM · class-weighted BCE (pos_weight≈31.5) · 10 epochs · 3 seeds
+DeepFM · 10 epochs · 3 seeds (`saved/criteo_fixed/`):
 
-| Encoder | Deep | AUC |
-|---|---|---|
-| Raw (z-score) | MLP | **0.7096 ±0.0004** |
-| Raw (z-score) | KAN | 0.7090 ±0.0051 |
-| KAN | KAN | 0.6531 ±0.0085 |
-| KAN | MLP | 0.5410 ±0.0029 |
+| Encoder | Deep | AUC | LogLoss |
+|---|---|---|---|
+| **Raw (z-score)** | **KAN** | **0.7224 ±0.0022** | 0.6087 ±0.0511 |
+| Raw (z-score) | MLP | 0.7215 ±0.0019 | 0.6396 ±0.0070 |
+| AutoDis | MLP | 0.7108 ±0.0019 | **0.5928 ±0.0172** |
+| KAN | MLP | 0.6633 ±0.0124 | 0.8763 ±0.0875 |
+| KAN | KAN | 0.6064 ±0.0383 | 2.3062 ±1.1894 |
 
-The KAN interaction layer matches MLP quality (raw+KAN ≈ raw+MLP). The KAN
-numerical encoder underperforms z-score normalisation on this subsample — likely
-due to insufficient data density per spline knot on a 3.1% positive-rate, 200k-row
-dataset. Results on the full Criteo benchmark (~45M rows) are not yet available.
+The **KAN interaction layer matches/edges MLP** (`0.7224` vs `0.7215` AUC). Fixing the
+preprocessor leakage and switching to `BCEWithLogitsLoss` improved every config (including
+`kan+mlp` from `0.541 → 0.663`), though the KAN numerical encoder still trails `raw` and
+`AutoDis` on this 200k subsample.
 
 ### Sequential Recommendation on Last.fm-2k (HetRec2011) *(5 seeds)*
 
@@ -199,22 +209,20 @@ On symbolic extraction, the 10-parameter scalar bias `b(Δt)` automatically reco
 vs. long-term taste retention + `<1h` burst suppression on **Last.fm-2k**
 (`+0.053·Δt − 0.011`, `R²=0.983`; 59/64 dims `R²>0.95`, mean `R²=0.984`).
 
-### Sequential Recommendation on Amazon Beauty (negative result)
+### Sequential Recommendation on Amazon Beauty (negative result, 3 seeds)
 
-Amazon Beauty 5-core · 14,993 users · 12,086 items · median sequence length 6 · 3 seeds
+Amazon Beauty 5-core · 14,993 users · 12,086 items · median sequence length 6 · 3 seeds.
+With CE full-softmax (`saved/amazon_beauty_ce/`):
 
-| Time Encoder | HR@10 | NDCG@10 |
-|---|---|---|
-| Sinusoidal (fixed) | **0.0281 ±0.0035** | **0.0141 ±0.0018** |
-| No time (SASRec) | 0.0273 ±0.0006 | 0.0133 ±0.0006 |
-| Bucket (TiSASRec) | 0.0272 ±0.0007 | 0.0133 ±0.0002 |
-| KAN (ours) | 0.0250 ±0.0063 | 0.0120 ±0.0031 |
+| Time Encoder | HR@5 | HR@10 | HR@20 | NDCG@10 |
+|---|---|---|---|---|
+| Sinusoidal (fixed) | **0.0523 ±0.0004** | **0.0740 ±0.0006** | 0.1006 ±0.0008 | **0.0437 ±0.0005** |
+| Bucket (TiSASRec) | 0.0521 ±0.0010 | **0.0740 ±0.0015** | 0.1011 ±0.0018 | 0.0434 ±0.0008 |
+| No time (SASRec) | 0.0518 ±0.0009 | 0.0736 ±0.0020 | **0.1017 ±0.0029** | 0.0432 ±0.0005 |
+| KAN v2 (ours) | 0.0509 ±0.0025 | 0.0723 ±0.0020 | 0.0987 ±0.0022 | 0.0426 ±0.0022 |
 
-No temporal encoder helps on Beauty; all methods are within noise and KAN exhibits
-the highest variance. With median sequence length 6, there is insufficient temporal
-diversity for any learned encoder to outperform a fixed basis. This is the expected
-scope condition: the KAN temporal encoder requires datasets with non-trivial temporal
-structure to provide meaningful signal.
+The negative result holds under **both** BPR (`0.025–0.028` HR@10) and CE (`0.072–0.074`
+HR@10): with median sequence length 6, no learned temporal encoder helps.
 
 ---
 

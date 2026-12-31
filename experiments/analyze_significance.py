@@ -26,7 +26,7 @@ try:
 except ImportError:
     HAVE_SCIPY = False
 
-SEEDS = [42, 123, 456]
+SEEDS = [42, 123, 456, 789, 2024]
 METRICS = ["HR@10", "NDCG@10"]
 
 # (label, directory glob template keyed by encoder)
@@ -35,6 +35,8 @@ CAPS = {
     "cap50": "saved/ml1m_cap50/ml1m/{enc}",
     "cap50_ce": "saved/ml1m_cap50_ce/ml1m/{enc}",
     "cap50_ce_v2": "saved/ml1m_cap50_ce_v2/ml1m/{enc}",
+    "lastfm_ce": "saved/lastfm_ce/lastfm/{enc}",
+    "beauty_ce": "saved/amazon_beauty_ce/amazon_beauty/{enc}",
 }
 # When a cap only contains KAN (e.g. cap50_ce_v2), fall back to baselines from this cap
 BASELINE_FALLBACK = {
@@ -111,7 +113,14 @@ def main() -> None:
     print("\n" + "=" * 78)
     print("  DATA EFFICIENCY  (HR@10 by training-volume cap)")
     print("=" * 78)
-    samples = {"cap10": "60k", "cap50": "234k", "cap50_ce": "234k CE", "cap50_ce_v2": "234k CE v2"}
+    samples = {
+        "cap10": "60k",
+        "cap50": "234k",
+        "cap50_ce": "234k CE",
+        "cap50_ce_v2": "234k CE v2",
+        "lastfm_ce": "Last.fm CE",
+        "beauty_ce": "Beauty CE",
+    }
     header = f"  {'Encoder':<12}" + "".join(f"{c+' ('+samples[c]+')':>16}" for c in CAPS)
     print(header)
     print("  " + "-" * (len(header) - 2))

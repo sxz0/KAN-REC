@@ -93,6 +93,7 @@ def main() -> None:
     p.add_argument("--n-layers", type=int, default=2)
     p.add_argument("--ffn-dim", type=int, default=256)
     p.add_argument("--n-points", type=int, default=500)
+    p.add_argument("--tag", default="", help="Optional filename suffix (e.g. ml1m, lastfm)")
     p.add_argument("--t-min", type=float, default=None,
                    help="Lower bound for curve eval (default: max(log1p(1), active knot min))")
     p.add_argument("--t-max", type=float, default=None,
@@ -186,7 +187,8 @@ def main() -> None:
         ax_b.set_title("KAN Scalar Temporal Attention Bias (10 params)")
         ax_b.legend(fontsize=9, frameon=False)
         ax_b.grid(alpha=0.3)
-        bias_out = out_dir / "bias_curve.png"
+        suffix = f"_{args.tag}" if args.tag else ""
+        bias_out = out_dir / f"bias_curve{suffix}.png"
         fig_b.savefig(bias_out, dpi=150, bbox_inches="tight")
         plt.close(fig_b)
         print(f"Bias curve figure saved → {bias_out}")
@@ -317,7 +319,8 @@ def main() -> None:
         ax5.text(v + 0.3, bar.get_y() + bar.get_height() / 2, str(v), va="center", fontsize=9)
 
     fig.suptitle("Phase 4 — KAN ψ(Δt) Symbolic Extraction", fontsize=13, y=1.01)
-    out = out_dir / "symbolic_extraction.png"
+    suffix = f"_{args.tag}" if args.tag else ""
+    out = out_dir / f"symbolic_extraction{suffix}.png"
     fig.savefig(out, dpi=150, bbox_inches="tight")
     plt.close()
     print(f"\nFigure saved → {out}")
