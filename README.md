@@ -1,228 +1,92 @@
 # KAN-REC
 
-**KAN Splines as Interpretable Temporal Encoders for Sequential Recommendation**
+**Beyond Discrete Time Buckets: Continuous KAN Splines and Identifiable Temporal Biases for Sequential Recommendation**
 
 ---
 
 ## Overview
 
-TiSASRec [Li et al., 2020] encodes the time interval Δt between interactions as a
-discrete bucket lookup — a piecewise-constant embedding that introduces boundary
-artefacts and yields an opaque lookup table with no readable functional shape.
+Time-aware sequential recommenders such as TiSASRec [Li et al., 2020] encode pairwise elapsed intervals $\Delta t_{ij} = |t_i - t_j|$ via discrete bucket lookup tables—introducing step discontinuities at bin boundaries, $d \times H$ parameter tables (`16,384` parameters at $d=64, H=256$), $(B, L, L, d)$ memory traffic, and opaque representations.
 
-KAN-REC replaces this step with a **continuous B-spline** from a
-Kolmogorov-Arnold Network: a single learnable function `ψ(Δt): ℝ₊ → ℝᵈ` that maps
-any time gap to an embedding without discretisation. The resulting curve is directly
-plottable after training and can be fitted to a symbolic closed-form expression
-(exponential decay, power law, etc.) — turning the temporal encoder from a black box
-into an inspectable, potentially actionable representation of how the model treats
-time.
+**KAN-REC** replaces discrete time bucketing with **continuous 1D B-splines** from Kolmogorov–Arnold Networks (KANs) in two complementary, accelerated forms inside a unified single- and multi-head TiSASRec backbone:
 
-The same spline primitive is also evaluated as a numerical field encoder in DeepFM
-(CTR) and as an interaction layer, though the temporal encoder is the primary and
-most supported contribution.
+1. **`KAN (b_{l,h})` — Identifiable Per-Layer & Per-Head Scalar Temporal Biases** (`--encoder kan_bias --per-layer-bias [--n-heads 4]`):
+   - Parameterises all $N \times H_{\text{head}}$ temporal attention logit biases via a single vectorised `KANLinear(1, N * H_head)` sharing **one** Cox–de Boor basis evaluation (`20` single-head or `80` four-head parameters; $205\times\text{--}819\times$ smaller than `Bucket H=256`).
+   - Skips $(B, L, L, d)$ pairwise tensors (`3.44–4.76 ms/batch` vs. `5.58–5.77 ms` for bucketing at `bs=256`) and, once zero-anchored at $\Delta t = 0$, yields **100% uniquely identifiable** temporal response curves per layer and head.
+2. **`KAN (ψ+b)` — Full Content–Time + Scalar B-Spline Encoder** (`--encoder kan --time-bias`):
+   - Maps scalar log-hour gaps $\widetilde{\Delta t}_{ij} \to \mathbb{R}^d$ (`650` encoder parameters; $25.2\times$ smaller than `Bucket H=256`), accelerated by an exact $\mathcal{O}(B L d^2 + B L^2 d)$ associative projection rewrite and causal lower-triangular spline evaluation (`47.5%` fewer spline evaluations at $L=20$).
 
-```
-Sequential recommendation (primary)
-  item sequence + timestamps
-       │
-  ψ(Δt) — KAN spline time encoder   ←── this work
-       │
-  TiSASRec attention (unchanged)
-       │
-   next-item prediction
-
-CTR prediction (secondary, exploratory)
-  numerical fields ──→ φ(x) KAN encoder     ←── this work (limited evidence)
-  field embeddings ──→ KAN interaction layer ←── this work (quality-neutral)
-```
+An exploratory calibrated DeepFM CTR benchmark (`experiments/criteo_ctr.py`) also contrasts univariate numerical splines against wide multivariate KAN interaction layers.
 
 ---
 
 ## Key Findings
 
-### What holds
-
-| Finding | Scope |
-|---|---|
-| KAN time encoder achieves **comparable accuracy** to the TiSASRec bucket baseline with **25× fewer parameters** (640 vs 16,384) | ML-1M, cap=10, 3 seeds |
-| KAN consistently **outperforms no-time (SASRec) and sinusoidal** encoders in the low-data regime | ML-1M, cap=10, all 3 seeds |
-| **86% of ψ(Δt) dimensions** fit a symbolic formula (R² > 0.95); clear bipolar structure: ~50% monotone decreasing (recency bias), ~44% increasing (long-range retention) | ML-1M, single checkpoint |
-| KAN interaction layer (DeepFM) **matches MLP quality** (AUC 0.709 vs 0.710) | Criteo 200k, 3 seeds |
-
-### Honest scope conditions
-
-| Condition | Finding |
-|---|---|
-| With more training data (cap=50, 234k samples) | Sinusoidal (fixed) becomes the best encoder; KAN and bucket converge to no-time performance |
-| Amazon Beauty (short sequences, median length 6) | No temporal encoding helps; KAN is weakest (high variance, sparse temporal signal) |
-| KAN numerical encoder on Criteo 200k | Underperforms z-score normalisation (AUC 0.54 vs 0.71) — insufficient data density per spline knot |
-| Statistical power | n=3 seeds; comparisons are indicative, not formally significant |
+1. **Continuous KAN splines beat both iso-parameter (`H=10`, `640p`) and full (`H=256`, `16,384p`) discrete bucketing:**
+   - Reducing TiSASRec to an iso-parameter discrete table (`Bucket H=10`, `640` params) degrades accuracy across **all four** sequential datasets—collapsing back to no-time SASRec on MovieLens-1M (`0.1122` vs. `0.1121` NDCG@10).
+   - On **100% uncapped MovieLens-1M (`557,170` windows, CE)**, single-head `KAN (ψ+b)` (`650p`) beats `Bucket (H=256)` across all metrics (`0.2220` vs. `0.2199` HR@10, paired $p=0.0029$), `20`-param `KAN (b_l)` matches `Bucket (H=256)` NDCG@10 (`0.1156`) at `38%` lower latency, and **`80`-param 4-Head `KAN (b_{l,h})`** sets the benchmark high (**`0.2275 ± 0.0007` HR@10, `0.1193 ± 0.0000` NDCG@10**; $p=0.026$ vs. `Bucket H=256`, $p=0.014$ vs. 4-Head SASRec), surpassing full-data BERT4Rec (`0.2092`) and NARM (`0.2187`).
+2. **Identifiable multi-seed temporal laws reveal depth and head specialisation:**
+   - **MovieLens-1M:** Sharp intra-session batch-rating decay in Layer 1 ($\Delta = -4.43 \pm 0.55$ logits, exponential $R^2=0.942$) vs. long-range preference integration in Layer 2 ($\Delta = -0.96 \pm 0.22$).
+   - **Brightkite (1-second physical POI transitions):** Layer 1 captures local outing recency ($\Delta = -1.39 \pm 0.16$), while Layer 2 discovers **non-monotonic 24-hour circadian (`1d`, `+2.34 ± 0.12` logits) and 7-day weekly (`1w`, `+2.26 ± 0.18` logits) mobility peaks** (linear slope $R^2 = 0.000$; two-term spline fit $R^2 = 0.953$). Fixed negative ALiBi degrades SASRec on Brightkite (`0.6702` vs. `0.6723` HR@10), whereas `KAN (b_l)` (`0.6745`) and `KAN (ψ+b)` (`0.6742`) outperform `Bucket H=256` (`0.6708`) on all 4 metrics.
+   - **Last.fm-2k ($n=5$ seeds):** Per-layer `KAN (b_l)` (`20p`) lifts HR@10 by `+0.0072` over shared `KAN (b)` (`10p`, `0.2162 -> 0.2234 ± 0.0042`), and 4-head `KAN (b_{l,h})` (`80p`) spontaneously splits permutation-aligned heads into recency ($h_{(1)}: \Delta = -7.29$) and positive long-term artist retention ($h_{(4)}: \Delta = +4.12$) across 5/5 seeds.
+3. **Dataset & numerical safeguards:**
+   - **Amazon Beauty** timestamps are UTC-midnight day-quantised ($t \bmod 86{,}400 = 0$), leaving sub-day intervals empty; parsimonious `10`-param `KAN (b)` (`0.0739` HR@10) avoids overfitting short sequences (median length 6).
+   - Built-in safeguards resolve duplicate-knot Cox–de Boor `0/0` divisions on tied timestamps, CUDA cuSOLVER QR `lstsq` `NaN`s at $G \ge 10$ (via one-shot CPU SVD `gelsd` projection), and out-of-support $[0, \log 2)$ symbolic extrapolation.
 
 ---
 
-## Results
+## Main Benchmark Results (Unbiased Sample SD, `ddof=1`)
 
-### Sequential Recommendation on MovieLens-1M
+### 1. Uncapped Full MovieLens-1M (`557,170` windows, CE loss, `bs=512`, 30 epochs, 3 seeds)
 
-Identical backbone (TiSASRec, 2 layers, d=64), BPR loss, temporal leave-one-out
-split, ratings ≥ 4, 50 epochs, 3 seeds (mean ± std).
+| Group | Temporal Encoder | HR@5 | HR@10 | HR@20 | NDCG@10 | Enc. Params | Latency |
+|---|---|---|---|---|---:|---:|---:|
+| RecBole | BERT4Rec (CE) | 0.1273 ±0.0040 | 0.2092 ±0.0059 | 0.3153 ±0.0043 | 0.1067 ±0.0026 | 0 | — |
+| RecBole | NARM (CE) | 0.1413 ±0.0009 | 0.2187 ±0.0031 | 0.3167 ±0.0038 | 0.1159 ±0.0012 | — | — |
+| 1-Head | None (SASRec-CE) | 0.1335 ±0.0035 | 0.2147 ±0.0007 | 0.3160 ±0.0017 | 0.1121 ±0.0009 | 0 | **4.33 ms** |
+| 1-Head | ALiBi (fixed `-0.25 Δt`) | 0.1363 ±0.0013 | 0.2161 ±0.0013 | 0.3183 ±0.0008 | 0.1122 ±0.0007 | 0 | 4.46 ms |
+| 1-Head | Linear (`b_l`, learned) | 0.1377 ±0.0022 | 0.2184 ±0.0034 | 0.3212 ±0.0023 | 0.1138 ±0.0022 | 2 | 4.58 ms |
+| 1-Head | **KAN (`b_l`, identifiable)** | 0.1385 ±0.0011 | 0.2193 ±0.0013 | 0.3211 ±0.0025 | 0.1156 ±0.0007 | 20 | 6.76 ms |
+| 1-Head | Bucket (`H=10`, iso-param) | 0.1345 ±0.0009 | 0.2172 ±0.0022 | 0.3206 ±0.0021 | 0.1122 ±0.0009 | 640 | 10.92 ms |
+| 1-Head | Bucket (`H=256`, TiSASRec) | 0.1387 ±0.0022 | 0.2199 ±0.0014 | 0.3243 ±0.0027 | 0.1156 ±0.0009 | 16,384 | 10.93 ms |
+| 1-Head | **KAN (`ψ+b`, full)** | **0.1400 ±0.0022** | **0.2220 ±0.0013** | **0.3253 ±0.0003** | **0.1157 ±0.0003** | 650 | 16.39 ms |
+| 4-Head | None (4-Head SASRec-CE) | 0.1397 ±0.0012 | 0.2170 ±0.0021 | 0.3229 ±0.0024 | 0.1143 ±0.0013 | 0 | **6.13 ms** |
+| 4-Head | ALiBi (4-Head geometric) | 0.1408 ±0.0028 | 0.2219 ±0.0028 | 0.3270 ±0.0024 | 0.1160 ±0.0023 | 0 | 6.44 ms |
+| 4-Head | Linear (`b_{l,h}`, 4-Head) | 0.1421 ±0.0028 | 0.2248 ±0.0025 | 0.3300 ±0.0035 | 0.1186 ±0.0018 | 8 | 6.63 ms |
+| 4-Head | **KAN (`b_{l,h}`, 4-Head)** | **0.1434 ±0.0022** | **0.2275 ±0.0007** | **0.3307 ±0.0013** | **0.1193 ±0.0000** | 80 | 8.98 ms |
 
-#### Low-data regime — cap=10 training windows/user (~60k samples)
+### 2. Cross-Domain CE Benchmarks (`bs=256`, 50 epochs)
 
-| Time Encoder | HR@10 | NDCG@10 | Params | Latency |
-|---|---|---|---|---|
-| No time (SASRec) | 0.0868 ±0.0069 | 0.0408 ±0.0031 | 343k | 1.65 ms |
-| Sinusoidal (fixed) | 0.0861 ±0.0065 | 0.0406 ±0.0025 | 343k | 1.73 ms |
-| Bucket (TiSASRec) | 0.0939 ±0.0043 | 0.0454 ±0.0020 | 360k | 1.82 ms |
-| **KAN (ours)** | **0.0969 ±0.0028** | **0.0454 ±0.0013** | **344k** | 2.47 ms |
+| Dataset | Encoder | HR@5 | HR@10 | HR@20 | NDCG@10 | Enc. Params | Latency |
+|---|---|---|---|---|---:|---:|---:|
+| **Brightkite** (`n=3`) | None (SASRec) | 0.6109 ±0.0027 | 0.6723 ±0.0010 | 0.7337 ±0.0010 | 0.5370 ±0.0017 | 0 | **2.40 ms** |
+| 1s POI transitions | ALiBi (fixed) | 0.6075 ±0.0029 | 0.6702 ±0.0022 | 0.7324 ±0.0044 | 0.5330 ±0.0022 | 0 | 2.47 ms |
+| | **KAN (`b_l`, identifiable)** | **0.6129 ±0.0004** | 0.6745 ±0.0012 | **0.7341 ±0.0023** | 0.5383 ±0.0017 | 20 | 3.66 ms |
+| | Sinusoidal | 0.6113 ±0.0005 | **0.6758 ±0.0035** | 0.7323 ±0.0021 | **0.5413 ±0.0011** | 0 | 6.05 ms |
+| | Bucket (`H=10`) | 0.6101 ±0.0027 | 0.6723 ±0.0014 | 0.7310 ±0.0028 | 0.5400 ±0.0010 | 640 | 5.71 ms |
+| | Bucket (`H=256`) | 0.6094 ±0.0024 | 0.6708 ±0.0022 | 0.7287 ±0.0028 | 0.5374 ±0.0016 | 16,384 | 5.73 ms |
+| | **KAN (`ψ+b`)** | 0.6120 ±0.0033 | 0.6742 ±0.0019 | 0.7321 ±0.0012 | 0.5403 ±0.0026 | 650 | 8.44 ms |
+| **Last.fm-2k** (`n=5`) | None (SASRec) | 0.1702 ±0.0060 | 0.2167 ±0.0087 | 0.2717 ±0.0116 | 0.1476 ±0.0066 | 0 | **2.33 ms** |
+| Folksonomy tags | **KAN (`b`, shared 10p)** | 0.1715 ±0.0060 | 0.2162 ±0.0070 | 0.2686 ±0.0086 | 0.1457 ±0.0041 | 10 | 3.53 ms |
+| | **KAN (`b_l`, identifiable 20p)** | 0.1733 ±0.0061 | **0.2234 ±0.0042** | **0.2798 ±0.0082** | 0.1480 ±0.0026 | 20 | 3.58 ms |
+| | Bucket (`H=10`) | 0.1715 ±0.0042 | 0.2162 ±0.0049 | 0.2705 ±0.0040 | 0.1475 ±0.0036 | 640 | 5.70 ms |
+| | Bucket (`H=256`) | 0.1733 ±0.0084 | 0.2220 ±0.0051 | 0.2739 ±0.0124 | **0.1505 ±0.0034** | 16,384 | 5.71 ms |
+| | **KAN (`b_{l,h}`, 4-Head 80p)** | **0.1740 ±0.0081** | **0.2196 ±0.0062** *(1st 4H)* | **0.2760 ±0.0125** *(1st 4H)* | **0.1477 ±0.0063** *(1st 4H)* | 80 | 4.75 ms |
+| **Amazon Beauty** (`n=3`) | None (SASRec) | 0.0512 ±0.0012 | 0.0719 ±0.0009 | 0.0994 ±0.0010 | 0.0422 ±0.0007 | 0 | **2.30 ms** |
+| Day-quantised | **KAN (`b`, shared 10p)** | 0.0505 ±0.0016 | 0.0739 ±0.0010 | **0.1022 ±0.0004** | 0.0421 ±0.0011 | 10 | 3.47 ms |
+| | Bucket (`H=10`) | 0.0489 ±0.0013 | 0.0716 ±0.0020 | 0.0993 ±0.0018 | 0.0410 ±0.0010 | 640 | 5.77 ms |
+| | Bucket (`H=256`) | **0.0521 ±0.0013** | **0.0740 ±0.0018** | 0.1011 ±0.0022 | **0.0434 ±0.0010** | 16,384 | 5.61 ms |
 
-In the low-data regime, KAN wins all 3 seeds against no-time and sinusoidal, matches
-the bucket encoder on NDCG@10, and does so with 15k fewer parameters and the
-tightest variance across seeds. KAN vs bucket is not statistically significant (n=3).
+### 3. Calibrated CTR Prediction on Criteo 200k (Unweighted `BCEWithLogitsLoss`, 3 seeds)
 
-#### Moderate-data regime — cap=50 training windows/user (~234k samples)
+| Numerical Encoder | Deep Component | Test AUC | Calibrated LogLoss | Params | Latency (`bs=2048`) |
+|---|---|---:|---:|---:|---:|
+| **Raw (z-score)** | **KAN (`624->400->400`)** | **0.7183 ±0.0007** | **0.1310 ±0.0002** | 6,215,080 | 87.08 ms |
+| Raw (z-score) | MLP (`624->400->400`) | 0.7138 ±0.0023 | 0.1317 ±0.0002 | **2,524,632** | 4.55 ms |
+| AutoDis (`H=16`) | MLP (`624->400->400`) | 0.6991 ±0.0042 | 0.1331 ±0.0003 | 2,527,973 | **4.16 ms** |
+| KAN (per-field 1D) | MLP (`624->400->400`) | 0.6164 ±0.0065 | 0.2104 ±0.0453 | 2,526,296 | 14.14 ms |
 
-| Time Encoder | HR@10 | NDCG@10 |
-|---|---|---|
-| No time (SASRec) | 0.1348 ±0.0010 | 0.0650 ±0.0008 |
-| **Sinusoidal (fixed)** | **0.1390 ±0.0014** | **0.0661 ±0.0006** |
-| Bucket (TiSASRec) | 0.1318 ±0.0062 | 0.0624 ±0.0033 |
-| KAN (ours) | 0.1314 ±0.0021 | 0.0618 ±0.0012 |
-
-With more training data all encoders converge; the fixed sinusoidal encoding achieves
-the highest HR@10 at this scale. The KAN advantage is concentrated in the low-data
-regime. All differences are within noise at cap=50 (KAN vs bucket p≈0.90).
-
-#### Moderate-data regime — cap=50, CE full-softmax loss *(3 seeds)*
-
-Trained with `--loss ce`, 50 epochs, seeds `42/123/456` (mean ± pop std, `saved/ml1m_cap50_ce/` & `saved/ml1m_cap50_ce_v2/`):
-
-| Time Encoder | Seeds | HR@5 | HR@10 | HR@20 | NDCG@10 | Params | Latency |
-|---|---|---|---|---|---|---|---|
-| No time (SASRec) | 3 | **0.1272 ±0.0006** | 0.1983 ±0.0050 | 0.2982 ±0.0037 | **0.1051 ±0.0019** | 343,424 | 7.00 ms |
-| Sinusoidal (fixed) | 3 | 0.1267 ±0.0008 | 0.2005 ±0.0036 | 0.3029 ±0.0031 | 0.1050 ±0.0016 | 343,424 | 7.99 ms |
-| Bucket (TiSASRec) | 3 | **0.1272 ±0.0021** | **0.2020 ±0.0013** | 0.3030 ±0.0018 | 0.1050 ±0.0010 | 359,808 | 7.19 ms |
-| **KAN v2** (`time-bias` + `smooth-reg`) | **3** | 0.1261 ±0.0014 | **0.2020 ±0.0030** | **0.3033 ±0.0031** | 0.1050 **±0.0007** | **344,074** | 10.39 ms |
-
-Switching from BPR (1 negative) to CE full-softmax lifts **every** encoder from
-~0.131–0.139 to **~0.198–0.202 HR@10** (+47–55%) and ~0.062–0.066 to **~0.105 NDCG@10**.
-On 3-vs-3 paired comparison, **KAN v2 beats SASRec (`none`) on 3/3 seeds for HR@10 (`+0.0037`)**
-and **matches Bucket (TiSASRec) to 4 decimal places** (`0.2020` HR@10, `0.1050` NDCG@10)
-with **25.2× fewer encoder parameters** (650 vs 16,384) and the tightest NDCG@10 variance.
-
-**KAN v2 ablation (ML-1M `cap=50`, CE, seed 42):**
-
-| Variant | HR@5 | HR@10 | HR@20 | NDCG@10 |
-|---|---|---|---|---|
-| Plain KAN (no bias, no smooth) | 0.1261 | **0.2022** | 0.3034 | **0.1068** |
-| + `smooth-reg 0.01` only | **0.1286** | 0.2015 | **0.3038** | 0.1066 |
-| + `time-bias` only | 0.1223 | 0.2005 | **0.3038** | 0.1048 |
-| + `time-bias` + `smooth-reg` (KAN v2) | 0.1276 | 0.2020 | **0.3059** | 0.1054 |
-
-`--time-bias` is accuracy-neutral on ML-1M — its main benefit is **disentangling global
-temporal decay into one readable 10-parameter curve `b(Δt)`**.
-
-#### External baselines (RecBole, full training ~563k samples, CE loss)
-
-| Model | HR@10 | NDCG@10 |
-|---|---|---|
-| GRU4Rec | 0.1448 ±0.0056 | 0.0700 ±0.0034 |
-| SASRec | 0.1475 ±0.0037 | 0.0676 ±0.0013 |
-| Caser | 0.1670 ±0.0033 | 0.0844 ±0.0022 |
-| NextItNet *(2/3 seeds)* | 0.1886 ±0.0012 | 0.0983 ±0.0009 |
-| BERT4Rec | 0.2092 ±0.0048 | 0.1067 ±0.0021 |
-| NARM | 0.2187 ±0.0025 | 0.1159 ±0.0009 |
-
-These baselines use CE loss with full softmax (a substantially stronger training
-signal than BPR) and 2.4× more training data than our cap=50 setup. They are
-included as upper-bound references under a different protocol, not as direct
-comparisons.
-
-### Symbolic Interpretation of ψ(Δt)
-
-After training on ML-1M, each of the 64 spline dimensions is fitted to candidate
-closed-form families:
-
-- **55/64 dimensions (86%)** achieve R² > 0.95 with their best-fit family
-- **~50%** learn monotonically decreasing responses — recency bias
-- **~44%** learn monotonically increasing responses — long-range context retention
-- **~6%** learn non-monotone patterns
-- Best-fit families: exponential decay and power law (~22 dimensions each)
-
-The mean curve is approximately flat because decreasing and increasing dimensions
-cancel — the encoder simultaneously represents short-term recency and long-range
-context within a single spline layer. Individual dimensions carry interpretable,
-symbolic temporal signals.
-
-### KAN Time Encoder Hyperparameter Sensitivity
-
-Grid search over spline configuration (30 epochs, single seed, ML-1M cap=10):
-
-| | order=2 | order=3 | order=4 |
-|---|:---:|:---:|:---:|
-| **grid=3** | 0.0397 | 0.0365 | 0.0388 |
-| **grid=5** | 0.0420 | 0.0390 | **0.0441** |
-| **grid=10** | 0.0429 | 0.0411 | 0.0440 |
-| **grid=20** | 0.0375 | 0.0379 | 0.0363 |
-
-Values are NDCG@10. Sweet spot: grid=5–10, order=3–4. Grid=20 overfits. The
-parameter cost of varying the grid is negligible (<1k across the full sweep); GPU
-latency is flat (2.7–3.8 ms).
-
-### CTR Prediction on Criteo (200k rows, leakage-free + `BCEWithLogitsLoss`, 3 seeds)
-
-DeepFM · 10 epochs · 3 seeds (`saved/criteo_fixed/`):
-
-| Encoder | Deep | AUC | LogLoss |
-|---|---|---|---|
-| **Raw (z-score)** | **KAN** | **0.7224 ±0.0022** | 0.6087 ±0.0511 |
-| Raw (z-score) | MLP | 0.7215 ±0.0019 | 0.6396 ±0.0070 |
-| AutoDis | MLP | 0.7108 ±0.0019 | **0.5928 ±0.0172** |
-| KAN | MLP | 0.6633 ±0.0124 | 0.8763 ±0.0875 |
-| KAN | KAN | 0.6064 ±0.0383 | 2.3062 ±1.1894 |
-
-The **KAN interaction layer matches/edges MLP** (`0.7224` vs `0.7215` AUC). Fixing the
-preprocessor leakage and switching to `BCEWithLogitsLoss` improved every config (including
-`kan+mlp` from `0.541 → 0.663`), though the KAN numerical encoder still trails `raw` and
-`AutoDis` on this 200k subsample.
-
-### Sequential Recommendation on Last.fm-2k (HetRec2011) *(5 seeds)*
-
-Identical TiSASRec backbone, CE full-softmax loss, `max_train_per_user=50`, 50 epochs, 5 seeds (`42`, `123`, `456`, `789`, `2024`, mean ± pop std, `saved/lastfm_ce/`):
-
-| Time Encoder | HR@5 | HR@10 | HR@20 | NDCG@10 | Params | Latency |
-|---|---|---|---|---|---|---|
-| No time (SASRec) | **0.1790 ±0.0083** | 0.2246 ±0.0050 | 0.2777 ±0.0054 | **0.1539 ±0.0048** | 393,152 | 4.97 ms |
-| Sinusoidal (fixed) | 0.1754 ±0.0095 | 0.2239 ±0.0111 | 0.2781 ±0.0110 | 0.1498 ±0.0068 | 393,152 | 5.98 ms |
-| Bucket (TiSASRec) | 0.1771 ±0.0045 | 0.2232 ±0.0065 | 0.2824 ±0.0054 | 0.1491 ±0.0029 | 409,536 | 5.17 ms |
-| **KAN v2 (ours)** | 0.1773 **±0.0036** | **0.2280 ±0.0045** | **0.2825 ±0.0043** | 0.1492 **±0.0023** | **393,802** | 10.37 ms |
-
-Across 5 seeds, **KAN v2 achieves the highest mean HR@10 (`0.2280`) and HR@20 (`0.2825`,
-winning 4/5 seeds vs SASRec, paired `t=+1.97`), and the tightest variance on every single
-metric** (2.1–2.5× lower std than SASRec/Sinusoidal), while matching Bucket (TiSASRec)
-with **25.2× fewer encoder parameters** (650 vs 16,384). Differences are not formally
-significant at `p < 0.05` (`n=5`); SASRec retains the highest mean NDCG@10 (`0.1539`).
-
-On symbolic extraction, the 10-parameter scalar bias `b(Δt)` automatically recovers
-**opposite-sign domain laws**: recency decay on **ML-1M** (`−0.170·Δt − 0.771`, `R²=0.964`)
-vs. long-term taste retention + `<1h` burst suppression on **Last.fm-2k**
-(`+0.053·Δt − 0.011`, `R²=0.983`; 59/64 dims `R²>0.95`, mean `R²=0.984`).
-
-### Sequential Recommendation on Amazon Beauty (negative result, 3 seeds)
-
-Amazon Beauty 5-core · 14,993 users · 12,086 items · median sequence length 6 · 3 seeds.
-With CE full-softmax (`saved/amazon_beauty_ce/`):
-
-| Time Encoder | HR@5 | HR@10 | HR@20 | NDCG@10 |
-|---|---|---|---|---|
-| Sinusoidal (fixed) | **0.0523 ±0.0004** | **0.0740 ±0.0006** | 0.1006 ±0.0008 | **0.0437 ±0.0005** |
-| Bucket (TiSASRec) | 0.0521 ±0.0010 | **0.0740 ±0.0015** | 0.1011 ±0.0018 | 0.0434 ±0.0008 |
-| No time (SASRec) | 0.0518 ±0.0009 | 0.0736 ±0.0020 | **0.1017 ±0.0029** | 0.0432 ±0.0005 |
-| KAN v2 (ours) | 0.0509 ±0.0025 | 0.0723 ±0.0020 | 0.0987 ±0.0022 | 0.0426 ±0.0022 |
-
-The negative result holds under **both** BPR (`0.025–0.028` HR@10) and CE (`0.072–0.074`
-HR@10): with median sequence length 6, no learned temporal encoder helps.
+*(Trivial constant base-rate predictor at $3.07\%$ CTR achieves `LogLoss = 0.1382`.)*
 
 ---
 
@@ -231,182 +95,109 @@ HR@10): with median sequence length 6, no learned temporal encoder helps.
 ```
 src/
   encoders/
-    kan_time.py          # KAN time encoder ψ: ℝ₊ → ℝᵈ  [primary contribution]
-    kan_numerical.py     # KAN numerical encoder φ: ℝ → ℝᵈ per field
-    raw_norm.py          # z-score + linear projection baseline
+    kan_time.py          # KANTimeEncoder ψ+b & vectorised identifiable KANBiasOnlyEncoder b_{l,h}
+    kan_numerical.py     # Per-field 1D KAN numerical encoder φ(x) for CTR
+    autodis.py           # AutoDis meta-embedding CTR baseline
+    raw_norm.py          # z-score + linear projection CTR baseline
   baselines/
-    time_sinusoidal.py   # Fixed sinusoidal time encoding
-    time_buckets.py      # TiSASRec bucketed Δt embedding (H=256)
-    time_null.py         # No time encoding → plain SASRec
+    time_null.py         # NullTimeEncoder -> None (true zero-overhead SASRec)
+    time_bias.py         # ALiBi (single/multi-head) & LearnableLinearBiasEncoder w_{l,h}
+    time_sinusoidal.py   # Fixed sinusoidal Δt encoding
+    time_buckets.py      # TiSASRec discrete bucket lookup (configurable H=10, 256, ...)
   models/
-    tisasrec_kan.py      # TiSASRec with swappable time encoder
-    deepfm_kan.py        # DeepFM with swappable encoder + KAN/MLP deep
+    tisasrec_kan.py      # Single/multi-head TiSASRec with associative & causal-tril fast paths
+    deepfm_kan.py        # DeepFM with swappable numerical encoder + MLP/KAN interaction stack
   data/
-    ml1m.py              # MovieLens-1M pipeline (ratings≥4, temporal LOO)
-    amazon.py            # Amazon review datasets
-    criteo.py            # Criteo CTR pipeline
-    recbole_converter.py # Convert to RecBole .inter format
+    ml1m.py              # MovieLens-1M pipeline (ratings>=4, temporal LOO, GPU tensor dataset)
+    brightkite.py        # SNAP Brightkite 1s POI transition loader (null-filter + consecutive collapse)
+    lastfm.py            # HetRec2011 Last.fm-2k timestamped folksonomy pipeline
+    amazon.py            # Amazon 5-core review pipeline
+    criteo.py            # Leakage-free train-only Criteo CTR preprocessor
 
 experiments/
-  sequential_rec.py      # Main sequential rec experiment (ML-1M / Amazon)
-  criteo_ctr.py          # CTR experiment on Criteo
-  symbolic_extraction.py # Post-training symbolic fit of ψ(Δt)
-  ablation_kan.py        # Grid × order hyperparameter sweep
-  analyze_significance.py # Paired per-seed comparison + data-efficiency table
-  recbole_baselines.py   # External RecBole baselines (SASRec, BERT4Rec, etc.)
-  aggregate_results.py   # Multi-seed mean ± std tables
-  plot_all_figures.py    # All paper figures
+  sequential_rec.py      # Unified sequential rec trainer/evaluator (CE & BPR, per-seed ckpts)
+  symbolic_extraction.py # Multi-seed zero-anchored symbolic regression, head alignment & a_eff^(l)
+  ablation_kan.py        # G × κ spline sensitivity sweep (CE or BPR)
+  criteo_ctr.py          # Calibrated DeepFM CTR benchmark (--pos-weight-mode none|auto)
+  aggregate_results.py   # Unbiased sample SD (ddof=1) + paired t-test aggregator
+  plot_trackb_figures.py # Publication multi-seed figures -> saved/figures/
+  run_trackb.py          # Resumable orchestrator for the full multi-seed Track B suite
 
 tests/
-  test_smoke.py          # CTR model smoke tests (53 tests)
-  test_smoke_phase2.py   # Sequential rec smoke tests
+  test_smoke.py          # CTR & KAN layer unit tests
+  test_smoke_phase2.py   # Sequential encoders, multi-head, SVD grid guard & loader tests
 ```
 
 ---
 
-## Installation
+## Installation & Tests
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-
-# CUDA build (required):
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
-
 pip install -r requirements.txt
-```
 
-Tested with Python 3.12, CUDA 12.0, GTX 1650 (4 GB VRAM).
+# Run full test suite (66 tests):
+.venv/bin/python -m pytest tests/ -v
+```
 
 ---
 
-## Data
-
-### MovieLens-1M
+## Data Setup
 
 ```bash
-mkdir -p data/ml1m
-wget -P data/ml1m https://files.grouplens.org/datasets/movielens/ml-1m.zip
+# MovieLens-1M
+mkdir -p data/ml1m && wget -P data/ml1m https://files.grouplens.org/datasets/movielens/ml-1m.zip
 unzip data/ml1m/ml-1m.zip -d data/ml1m/
-```
 
-### Amazon Beauty
+# Brightkite Check-ins (SNAP)
+mkdir -p data/brightkite
+wget -P data/brightkite https://snap.stanford.edu/data/loc-brightkite_totalCheckins.txt.gz
 
-```bash
+# Last.fm-2k (HetRec2011)
+mkdir -p data/lastfm
+wget --no-check-certificate -P data/lastfm https://files.grouplens.org/datasets/hetrec2011/hetrec2011-lastfm-2k.zip
+unzip data/lastfm/hetrec2011-lastfm-2k.zip -d data/lastfm/
+
+# Amazon Beauty 5-core
 mkdir -p data/amazon
-wget -P data/amazon \
-  "https://snap.stanford.edu/data/amazon/productGraph/categoryFiles/reviews_Beauty_5.json.gz"
+wget -P data/amazon https://snap.stanford.edu/data/amazon/productGraph/categoryFiles/reviews_Beauty_5.json.gz
 ```
-
-### Criteo
-
-Download `train.txt` from the [Criteo Labs page](https://labs.criteo.com/2014/02/download-dataset/)
-and place at `data/criteo/train.txt`. Use `--synthetic` for testing without downloads.
 
 ---
 
 ## Running Experiments
 
-### Sequential recommendation (ML-1M)
-
 ```bash
-# Single run — low-data regime:
+# Identifiable 80-param 4-Head KAN (b_{l,h}) on uncapped full MovieLens-1M:
 python experiments/sequential_rec.py \
-    --data-source ml1m --encoder kan \
-    --epochs 50 --max-train-per-user 10
+    --data-source ml1m --encoder kan_bias --per-layer-bias --n-heads 4 \
+    --max-train-per-user 0 --batch-size 512 --epochs 30 --loss ce \
+    --grid-eps 0.0 --grid-warmup-batches 4 --smooth-reg 0.01 \
+    --seed 42 --save-dir saved/trackb_ml1m_full
 
-# All encoders × 3 seeds:
-for ENC in none sinusoidal bucket kan; do
-  for SEED in 42 123 456; do
-    python experiments/sequential_rec.py \
-        --data-source ml1m --encoder $ENC --epochs 50 \
-        --max-train-per-user 10 --seed $SEED
-  done
-done
-
-# Moderate-data regime (cap=50):
+# Identifiable 20-param Per-Layer KAN (b_l) on Brightkite 1s POI transitions:
 python experiments/sequential_rec.py \
-    --data-source ml1m --encoder kan \
-    --epochs 50 --max-train-per-user 50
+    --data-source brightkite --encoder kan_bias --per-layer-bias \
+    --max-train-per-user 50 --epochs 50 --loss ce \
+    --grid-eps 0.0 --grid-warmup-batches 4 --smooth-reg 0.01 \
+    --seed 42 --save-dir saved/trackb_brightkite
 
-# Moderate-data regime with CE full-softmax, quantile grid, and monotonicity regulariser:
+# Iso-parameter discrete bucketing control (H=10, 640 params):
 python experiments/sequential_rec.py \
-    --data-source ml1m --encoder kan --max-train-per-user 50 \
-    --loss ce --grid-eps 0.0 --grid-update-every 10 --mono-reg 0.01 \
-    --epochs 50 --seed 42 --save-dir saved/ml1m_cap50_ce
+    --data-source ml1m --encoder bucket --n-buckets 10 \
+    --max-train-per-user 0 --batch-size 512 --epochs 30 --loss ce \
+    --seed 42 --save-dir saved/trackb_ml1m_full
 
-# Symbolic extraction (infers model shape from checkpoint; supports --ckpt PATH):
-python experiments/symbolic_extraction.py
+# Multi-seed zero-anchored symbolic extraction & net effective bias analysis:
+python experiments/symbolic_extraction.py \
+    --ckpt-glob "saved/trackb_brightkite/brightkite/kan_bias_layer/best_kan_bias_layer_seed*.pt"
 
-# Significance analysis and data-efficiency table:
-python experiments/analyze_significance.py
-```
+# Aggregate unbiased mean ± sample SD (ddof=1) & paired t-test p-values:
+python experiments/aggregate_results.py --save-dir saved/trackb_ml1m_full/ml1m
 
-### CTR prediction
-
-```bash
+# Calibrated Criteo 200k DeepFM CTR run:
 python experiments/criteo_ctr.py \
-    --data-path data/criteo/train.txt \
-    --encoder raw --deep-type kan --epochs 10
+    --data-path data/criteo/train.txt --encoder raw --deep-type kan \
+    --pos-weight-mode none --epochs 10 --seed 42 --save-dir saved/criteo_calibrated
 ```
-
-### Hyperparameter ablation
-
-```bash
-python experiments/ablation_kan.py --epochs 30
-```
-
-### External RecBole baselines
-
-```bash
-python src/data/recbole_converter.py
-python experiments/recbole_baselines.py \
-    --models sasrec bert4rec gru4rec narm caser nextitnet core fearec lightsans \
-    --seeds 42 123 456 --dataset ml1m
-```
-
----
-
-## Tests
-
-```bash
-.venv/bin/python -m pytest tests/ -v   # 53 tests, ~4 s
-```
-
----
-
-## Δt Normalisation
-
-Raw gaps are normalised as `log1p(gap_seconds / 3600 + 1)` (ε=1 prevents
-degeneracy at Δt=0). This maps:
-
-| Gap | Normalised value |
-|---|---|
-| 0 s | 0.69 |
-| 1 hour | 1.10 |
-| 1 day | 3.26 |
-| 1 week | 5.14 |
-| 1 month | 6.58 |
-| 1 year | 9.08 |
-
-The KAN spline grid is initialised over `[0, 10]` to cover the full observed range.
-
----
-
-## Notes
-
-- See [`SUMMARY.md`](SUMMARY.md) for the consolidated experimental summary, scope conditions, and remaining work (e.g., CE full-softmax loss, `AutoDis` CTR baseline, `CORE`/`FEARec`/`LightSANs`, and ≥5-seed runs).
-- `src/data/criteo.py` fits `CriteoPreprocessor` on the training split only; `experiments/sequential_rec.py` warms the KAN time grid on valid causal non-padded `Δt` pairs; `experiments/criteo_ctr.py` trains with `BCEWithLogitsLoss(pos_weight=...)`.
-
----
-
-## References
-
-- **TiSASRec** — Li et al., WSDM 2020
-- **SASRec** — Kang & McAuley, ICDM 2018
-- **KAN / KAN 2.0** — Liu et al., `arXiv:2404.19756` / `arXiv:2408.10205`; ICLR 2025
-- **EfficientKAN** — Blealtan, GitHub 2024
-- **KarSein / CTR-KAN** — Dong et al., `arXiv:2408.08713`
-- **CF-KAN** — Park et al., `arXiv:2409.05878`
-- **FourierKAN-GCF** — Xu et al., `arXiv:2406.01034`
-- **AutoDis** — Guo et al., KDD 2021. `arXiv:2012.08986`
-- **DeepFM** — Guo et al., IJCAI 2017

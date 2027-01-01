@@ -81,6 +81,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--epochs", type=int, default=10)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--weight-decay", type=float, default=1e-6)
+    p.add_argument("--pos-weight-mode", choices=["none", "balanced"], default="none",
+                   help="BCE loss weighting: 'none' (calibrated probabilities, standard CTR LogLoss) or 'balanced'")
     p.add_argument("--seed", type=int, default=42)
 
     # Output
@@ -233,23 +235,29 @@ def main() -> None:
     # ── Training ──────────────────────────────────────────────────────────────
     print("\n[3/4] Training...")
 
-    # Compute class balance from training data for pos_weight
+    # Compute class balance from training data
     n_pos, n_neg = 0, 0
     for _, _, y in train_loader:
         n_pos += int(y.sum().item())
         n_neg += int((1 - y).sum().item())
-    pos_weight = n_neg / max(n_pos, 1)
-    print(f"  CTR={n_pos/(n_pos+n_neg):.3%}  pos_weight={pos_weight:.1f}")
+    pos_rate = n_pos / max(n_pos + n_neg, 1)
+    pos_weight = (n_neg / max(n_pos, 1)) if args.pos_weight_mode == "balanced" else 1.0
+    trivial_ll = -(pos_rate * np.log(max(pos_rate, 1e-12)) + (1 - pos_rate) * np.log(max(1 - pos_rate, 1e-12)))
+    print(f"  CTR={pos_rate:.3%}  trivial_logloss={trivial_ll:.4f}  pos_weight_mode={args.pos_weight_mode} (w={pos_weight:.2f})")
 
     import torch.nn.functional as F
 
-    pos_weight_t = torch.tensor(pos_weight, dtype=torch.float32, device=device)
+    pos_weight_t = (
+        torch.tensor(pos_weight, dtype=torch.float32, device=device)
+        if args.pos_weight_mode == "balanced"
+        else None
+    )
 
     optimizer = torch.optim.Adam(
         model.parameters(), lr=args.lr, weight_decay=args.weight_decay
     )
     best_val_auc = 0.0
-    best_ckpt = save_dir / f"best_{run_name}.pt"
+    best_ckpt = save_dir / f"best_{run_name}_seed{args.seed}.pt"
 
     for epoch in range(1, args.epochs + 1):
         model.train()
